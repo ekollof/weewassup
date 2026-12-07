@@ -466,6 +466,7 @@ wassup_handle_response(struct json_object *obj)
         long long chats = wassup_jll(obj, "chats_count", 0);
         long long messages = wassup_jll(obj, "messages_count", 0);
 
+        wassup_account_set_state(state, me, NULL);
         wassup_printf("%sstate=%s  me=%s  chats=%lld  messages=%lld",
                       weechat_prefix("network"),
                       state ? state : "?",
@@ -751,6 +752,9 @@ wassup_spawn_retry_cb(const void *pointer, void *data, int remaining_calls)
         request = wassup_request_new(wassup_account, "chats");
         if (request)
             wassup_request_send(wassup_account, request);
+        request = wassup_request_new(wassup_account, "status");
+        if (request)
+            wassup_request_send(wassup_account, request);
         return WEECHAT_RC_OK;
     }
 
@@ -795,6 +799,9 @@ wassup_daemon_connect(int login)
                 wassup_request_send(wassup_account, request);
         }
         request = wassup_request_new(wassup_account, "chats");
+        if (request)
+            wassup_request_send(wassup_account, request);
+        request = wassup_request_new(wassup_account, "status");
         if (request)
             wassup_request_send(wassup_account, request);
         return;
