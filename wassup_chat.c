@@ -8,6 +8,7 @@
 #include <weechat/weechat-plugin.h>
 
 #include "weewassup.h"
+#include "wassup_preview.h"
 
 static struct t_gui_buffer *wassup_chat_buffer_create(struct t_wassup_chat *chat);
 static int wassup_chat_input_cb(const void *pointer, void *data,
@@ -454,6 +455,53 @@ wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
 }
 
 void
+wassup_chat_print_media(struct t_wassup_chat *chat, const char *path,
+                        const char *mime, const char *name, long long size)
+{
+    const char *base;
+    char size_text[32];
+    char *tag;
+    char *tags;
+    size_t tags_len;
+
+    if (!chat || !chat->buffer || !path || !path[0])
+        return;
+    if (name && name[0])
+    {
+        base = name;
+    }
+    else
+    {
+        base = strrchr(path, '/');
+        base = base ? base + 1 : path;
+    }
+    if (size >= 1024 * 1024)
+        snprintf(size_text, sizeof(size_text), "%.1f MiB",
+                 (double)size / (1024.0 * 1024.0));
+    else
+        snprintf(size_text, sizeof(size_text), "%lld KiB",
+                 (size + 1023) / 1024);
+
+    tag = wassup_file_tag(path);
+    tags_len = (tag ? strlen(tag) : 0) + 64;
+    tags = malloc(tags_len);
+    if (tags)
+    {
+        snprintf(tags, tags_len, "no_highlight,no_notify%s%s",
+                 tag ? "," : "", tag ? tag : "");
+        weechat_printf_date_tags(chat->buffer, 0, tags,
+                                 "%s[file] %s (%s)%s",
+                                 wassup_color_option(wassup_config.look_color_system,
+                                                     "darkgray"),
+                                 base, size_text, weechat_color("reset"));
+        free(tags);
+    }
+    free(tag);
+
+    wassup_preview_local_file(chat->buffer, path, mime);
+}
+
+void
 wassup_chat_print_history(struct t_wassup_chat *chat,
                           struct json_object *messages)
 {
@@ -481,12 +529,19 @@ wassup_chat_print_history(struct t_wassup_chat *chat,
         const char *sender_name = wassup_jstr(m, "sender_name");
         const char *id = wassup_jstr(m, "id");
         const char *sender = wassup_jstr(m, "sender");
+        const char *media_path = wassup_jstr(m, "media_path");
+        const char *media_mime = wassup_jstr(m, "media_mime");
+        const char *media_name = wassup_jstr(m, "media_name");
+        long long media_size = wassup_jll(m, "media_size", 0);
         long long ts = wassup_jll(m, "ts", 0);
         int from_me = wassup_jbool(m, "from_me");
 
         if (!text || !text[0])
             continue;
         wassup_chat_print(chat, ts, from_me, sender_name, text, 1);
+        if (media_path && media_path[0])
+            wassup_chat_print_media(chat, media_path, media_mime, media_name,
+                                    media_size);
         if (!from_me && id)
         {
             free(chat->last_in_id);

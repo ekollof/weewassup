@@ -1,0 +1,405 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"log"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+)
+
+const maxMediaBytes = 100 << 20
+
+type mediaRef struct {
+	Kind     string
+	MIME     string
+	Name     string
+	Caption  string
+	Size     uint64
+	Download whatsmeow.DownloadableMessage
+}
+
+type eventMedia struct {
+	Event string `json:"event"`
+	Chat  string `json:"chat"`
+	ID    string `json:"id"`
+	Path  string `json:"path"`
+	Kind  string `json:"kind"`
+	MIME  string `json:"mime,omitempty"`
+	Name  string `json:"name,omitempty"`
+	Size  int64  `json:"size,omitempty"`
+}
+
+func mediaRefFromMessage(msg *waE2E.Message) *mediaRef {
+	m := events.UnwrapMessage(msg)
+	if m == nil {
+		return nil
+	}
+	if im := m.GetImageMessage(); im != nil {
+		return &mediaRef{Kind: "image", MIME: im.GetMimetype(), Caption: im.GetCaption(),
+			Size: im.GetFileLength(), Download: im}
+	}
+	if vm := m.GetVideoMessage(); vm != nil {
+		return &mediaRef{Kind: "video", MIME: vm.GetMimetype(), Caption: vm.GetCaption(),
+			Size: vm.GetFileLength(), Download: vm}
+	}
+	if am := m.GetAudioMessage(); am != nil {
+		return &mediaRef{Kind: "audio", MIME: am.GetMimetype(),
+			Size: am.GetFileLength(), Download: am}
+	}
+	if dm := m.GetDocumentMessage(); dm != nil {
+		return &mediaRef{Kind: "document", MIME: dm.GetMimetype(),
+			Name: dm.GetFileName(), Caption: dm.GetCaption(),
+			Size: dm.GetFileLength(), Download: dm}
+	}
+	if sm := m.GetStickerMessage(); sm != nil {
+		return &mediaRef{Kind: "sticker", MIME: sm.GetMimetype(),
+			Size: sm.GetFileLength(), Download: sm}
+	}
+	return nil
+}
+
+func (a *App) queueDownload(chat, id string, ref *mediaRef) {
+	if !a.mediaEnabled {
+		return
+	}
+	if ref == nil || ref.Download == nil {
+		return
+	}
+	if ref.Size > maxMediaBytes {
+		log.Printf("media %s/%s skipped: %d bytes over cap", chat, id, ref.Size)
+		return
+	}
+	select {
+	case a.dlSem <- struct{}{}:
+	default:
+		log.Printf("media %s/%s skipped: download queue full", chat, id)
+		return
+	}
+	go func() {
+		defer func() { <-a.dlSem }()
+		a.downloadMedia(chat, id, ref)
+	}()
+}
+
+func (a *App) downloadMedia(chat, id string, ref *mediaRef) {
+	if a.cli == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	data, err := a.cli.Download(ctx, ref.Download)
+	if err != nil {
+		log.Printf("media download %s/%s: %v", chat, id, err)
+		return
+	}
+	path, err := a.writeMedia(chat, id, ref, data)
+	if err != nil {
+		log.Printf("media write %s/%s: %v", chat, id, err)
+		return
+	}
+	if err := a.store.SetMedia(chat, id, path, ref.MIME, int64(len(data)),
+		ref.Kind, ref.Name); err != nil {
+		log.Printf("media store %s/%s: %v", chat, id, err)
+		return
+	}
+	a.hub.broadcast(eventMedia{
+		Event: "media", Chat: chat, ID: id, Path: path, Kind: ref.Kind,
+		MIME: ref.MIME, Name: ref.Name, Size: int64(len(data)),
+	})
+}
+
+func (a *App) writeMedia(chat, id string, ref *mediaRef, data []byte) (string, error) {
+	dir := filepath.Join(a.stateDir, "media", safeComponent(chat))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	ext := mediaExtension(ref.MIME, ref.Name, ref.Kind)
+	path := filepath.Join(dir, safeComponent(id)+ext)
+	tmp := path + ".part"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return path, nil
+}
+
+func safeComponent(s string) string {
+	if s == "" {
+		return "unknown"
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z',
+			r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if len(out) > 96 {
+		out = out[:96]
+	}
+	if out == "" || out == "." || out == ".." {
+		return "unknown"
+	}
+	return out
+}
+
+func mediaExtension(mimeType, name, kind string) string {
+	if ext := filepath.Ext(name); ext != "" && len(ext) <= 8 {
+		safe := true
+		for _, r := range ext[1:] {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' ||
+				r >= '0' && r <= '9') {
+				safe = false
+				break
+			}
+		}
+		if safe {
+			return strings.ToLower(ext)
+		}
+	}
+	switch strings.ToLower(strings.Split(mimeType, ";")[0]) {
+	case "image/jpeg":
+		return ".jpg"
+	case "image/png":
+		return ".png"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	case "video/mp4":
+		return ".mp4"
+	case "video/3gpp":
+		return ".3gp"
+	case "audio/ogg", "audio/ogg; codecs=opus":
+		return ".ogg"
+	case "audio/mpeg":
+		return ".mp3"
+	case "audio/mp4":
+		return ".m4a"
+	case "application/pdf":
+		return ".pdf"
+	}
+	switch kind {
+	case "image", "sticker":
+		return ".jpg"
+	case "video":
+		return ".mp4"
+	case "audio":
+		return ".ogg"
+	default:
+		return ".bin"
+	}
+}
+
+func guessMediaKind(name, mimeType string) string {
+	mt := strings.ToLower(strings.Split(mimeType, ";")[0])
+	switch {
+	case strings.HasPrefix(mt, "image/"):
+		return "image"
+	case strings.HasPrefix(mt, "video/"):
+		return "video"
+	case strings.HasPrefix(mt, "audio/"):
+		return "audio"
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp":
+		return "image"
+	case ".mp4", ".mkv", ".mov", ".webm", ".3gp":
+		return "video"
+	case ".ogg", ".opus", ".mp3", ".m4a", ".wav", ".flac":
+		return "audio"
+	}
+	return "document"
+}
+
+func mediaLabel(kind, name, caption string) string {
+	switch kind {
+	case "image":
+		return strings.TrimSpace("[image] " + caption)
+	case "video":
+		return strings.TrimSpace("[video] " + caption)
+	case "audio":
+		return "[audio]"
+	case "sticker":
+		return "[sticker]"
+	default:
+		label := "[document"
+		if name != "" {
+			label += ": " + name
+		}
+		label += "]"
+		if caption != "" {
+			label += " " + caption
+		}
+		return label
+	}
+}
+
+// Upload sends a local file to chat.
+func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
+	if chat == "" {
+		return fmt.Errorf("no chat")
+	}
+	if path == "" {
+		return fmt.Errorf("no file")
+	}
+	jid, err := parseJID(chat)
+	if err != nil {
+		return err
+	}
+	if !supportedChat(jid) {
+		return fmt.Errorf("unsupported chat %s", chat)
+	}
+	if a.mock {
+		return a.mockUpload(chat, path, caption, jid)
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return errNotPaired
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	if st.Size() > maxMediaBytes {
+		return fmt.Errorf("file is larger than %d MiB", maxMediaBytes>>20)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
+	if mimeType == "" {
+		mimeType = http.DetectContentType(data)
+	}
+	kind := guessMediaKind(path, mimeType)
+	uploadType := whatsmeow.MediaDocument
+	switch kind {
+	case "image":
+		uploadType = whatsmeow.MediaImage
+	case "video":
+		uploadType = whatsmeow.MediaVideo
+	case "audio":
+		uploadType = whatsmeow.MediaAudio
+	}
+	upload, err := a.cli.Upload(ctx, data, uploadType)
+	if err != nil {
+		return fmt.Errorf("upload: %w", err)
+	}
+	name := filepath.Base(path)
+	msg := buildMediaMessage(kind, mimeType, name, caption, upload, data)
+	resp, err := a.cli.SendMessage(ctx, jid, msg)
+	if err != nil {
+		return err
+	}
+	m := Message{
+		Chat:       chat,
+		ChatName:   a.chatName(chat, ""),
+		ID:         string(resp.ID),
+		Sender:     a.selfJID(),
+		SenderName: "me",
+		TS:         resp.Timestamp.Unix(),
+		Text:       mediaLabel(kind, name, caption),
+		FromMe:     true,
+		IsGroup:    jid.Server == types.GroupServer,
+		MediaKind:  kind,
+		MediaPath:  path,
+		MediaMIME:  mimeType,
+		MediaName:  name,
+		MediaSize:  int64(len(data)),
+	}
+	if m.ChatName == chat {
+		m.ChatName = ""
+	}
+	if _, err := a.store.InsertMessage(m); err != nil {
+		return err
+	}
+	a.hub.broadcast(eventMessage{Event: "message", Message: m})
+	return nil
+}
+
+func buildMediaMessage(kind, mimeType, name, caption string, up whatsmeow.UploadResponse,
+	data []byte) *waE2E.Message {
+	ts := time.Now().Unix()
+	switch kind {
+	case "image":
+		im := &waE2E.ImageMessage{
+			URL:               proto.String(up.URL),
+			DirectPath:        proto.String(up.DirectPath),
+			Mimetype:          proto.String(mimeType),
+			Caption:           proto.String(caption),
+			FileSHA256:        up.FileSHA256,
+			FileEncSHA256:     up.FileEncSHA256,
+			FileLength:        proto.Uint64(up.FileLength),
+			MediaKey:          up.MediaKey,
+			MediaKeyTimestamp: proto.Int64(ts),
+		}
+		if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+			im.Width = proto.Uint32(uint32(cfg.Width))
+			im.Height = proto.Uint32(uint32(cfg.Height))
+		}
+		return &waE2E.Message{ImageMessage: im}
+	case "video":
+		return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
+			URL:               proto.String(up.URL),
+			DirectPath:        proto.String(up.DirectPath),
+			Mimetype:          proto.String(mimeType),
+			Caption:           proto.String(caption),
+			FileSHA256:        up.FileSHA256,
+			FileEncSHA256:     up.FileEncSHA256,
+			FileLength:        proto.Uint64(up.FileLength),
+			MediaKey:          up.MediaKey,
+			MediaKeyTimestamp: proto.Int64(ts),
+		}}
+	case "audio":
+		return &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
+			URL:               proto.String(up.URL),
+			DirectPath:        proto.String(up.DirectPath),
+			Mimetype:          proto.String(mimeType),
+			FileSHA256:        up.FileSHA256,
+			FileEncSHA256:     up.FileEncSHA256,
+			FileLength:        proto.Uint64(up.FileLength),
+			MediaKey:          up.MediaKey,
+			MediaKeyTimestamp: proto.Int64(ts),
+		}}
+	default:
+		return &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
+			URL:               proto.String(up.URL),
+			DirectPath:        proto.String(up.DirectPath),
+			Mimetype:          proto.String(mimeType),
+			Title:             proto.String(name),
+			FileName:          proto.String(name),
+			Caption:           proto.String(caption),
+			FileSHA256:        up.FileSHA256,
+			FileEncSHA256:     up.FileEncSHA256,
+			FileLength:        proto.Uint64(up.FileLength),
+			MediaKey:          up.MediaKey,
+			MediaKeyTimestamp: proto.Int64(ts),
+		}}
+	}
+}

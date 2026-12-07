@@ -25,6 +25,7 @@ struct t_wassup_config
     struct t_config_option *look_history_count;
     struct t_config_option *look_debug;
     struct t_config_option *look_read_on_focus;
+    struct t_config_option *look_icat_enabled;
     struct t_config_option *look_color_nick;
     struct t_config_option *look_color_self;
     struct t_config_option *look_color_system;
@@ -100,6 +101,8 @@ void wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
                        const char *sender_name, const char *text, int history);
 void wassup_chat_print_history(struct t_wassup_chat *chat,
                                struct json_object *messages);
+void wassup_chat_print_media(struct t_wassup_chat *chat, const char *path,
+                             const char *mime, const char *name, long long size);
 void wassup_chat_request_history(struct t_wassup_chat *chat, int limit);
 void wassup_chat_send_read(struct t_wassup_chat *chat);
 void wassup_chat_hook_switch(void);

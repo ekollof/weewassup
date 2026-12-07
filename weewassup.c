@@ -1,11 +1,13 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -14,6 +16,7 @@
 #include <weechat/weechat-plugin.h>
 
 #include "weewassup.h"
+#include "wassup_preview.h"
 
 WEECHAT_PLUGIN_NAME("weewassup")
 WEECHAT_PLUGIN_DESCRIPTION("WhatsApp support for WeeChat (whatsmeow bridge)")
@@ -38,6 +41,9 @@ static int wassup_autoconnect_cb(const void *pointer, void *data,
                                  int remaining_calls);
 static int wassup_spawn_retry_cb(const void *pointer, void *data,
                                  int remaining_calls);
+static int wassup_open_file_cb(const void *pointer, void *data,
+                               const char *signal,
+                               struct t_hashtable *hashtable);
 
 static const char *
 wassup_jstr(struct json_object *obj, const char *key)
@@ -332,6 +338,10 @@ wassup_handle_message(struct json_object *obj)
     const char *sender = wassup_jstr(obj, "sender");
     const char *sender_name = wassup_jstr(obj, "sender_name");
     const char *text = wassup_jstr(obj, "text");
+    const char *media_path = wassup_jstr(obj, "media_path");
+    const char *media_mime = wassup_jstr(obj, "media_mime");
+    const char *media_name = wassup_jstr(obj, "media_name");
+    long long media_size = wassup_jll(obj, "media_size", 0);
     long long ts = wassup_jll(obj, "ts", 0);
     int from_me = wassup_jbool(obj, "from_me");
     int is_group = wassup_jbool(obj, "is_group");
@@ -353,6 +363,9 @@ wassup_handle_message(struct json_object *obj)
         chat->last_in_ts = ts;
     }
     wassup_chat_print(chat, ts, from_me, sender_name, text, 0);
+    if (media_path && media_path[0])
+        wassup_chat_print_media(chat, media_path, media_mime, media_name,
+                                media_size);
 
     if (is_group)
     {
@@ -543,6 +556,18 @@ wassup_handle_event(struct json_object *obj, const char *event)
     else if (strcmp(event, "message") == 0)
     {
         wassup_handle_message(obj);
+    }
+    else if (strcmp(event, "media") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+        const char *path = wassup_jstr(obj, "path");
+        const char *mime = wassup_jstr(obj, "mime");
+        const char *name = wassup_jstr(obj, "name");
+        long long size = wassup_jll(obj, "size", 0);
+        struct t_wassup_chat *chat = wassup_chat_search(wassup_account, jid);
+
+        if (chat && chat->buffer && path && path[0])
+            wassup_chat_print_media(chat, path, mime, name, size);
     }
     else if (strcmp(event, "history") == 0)
     {
@@ -818,6 +843,30 @@ wassup_command_chat(struct t_gui_buffer *buffer)
     return chat;
 }
 
+static int
+wassup_open_file_cb(const void *pointer, void *data, const char *signal,
+                    struct t_hashtable *hashtable)
+{
+    const char *tags;
+    const char *full_name;
+    struct t_gui_buffer *buffer;
+
+    (void)pointer;
+    (void)data;
+    (void)signal;
+
+    if (!hashtable)
+        return WEECHAT_RC_OK;
+    tags = weechat_hashtable_get(hashtable, "_chat_line_tags");
+    full_name = weechat_hashtable_get(hashtable, "_buffer_full_name");
+    buffer = (full_name && full_name[0])
+                 ? weechat_buffer_search("==", full_name)
+                 : weechat_current_buffer();
+    if (buffer && wassup_is_chat_buffer(buffer))
+        wassup_open_file_from_tags(buffer, tags);
+    return WEECHAT_RC_OK;
+}
+
 static void
 wassup_cmd_help(void)
 {
@@ -833,6 +882,7 @@ wassup_cmd_help(void)
     wassup_printf("  open <name|jid>      Open a known chat, or start a DM by phone/JID");
     wassup_printf("  history [count]      Load local history into the current chat");
     wassup_printf("  send <text>          Send text to the current chat");
+    wassup_printf("  upload <file> [cap]  Send a file to the current chat");
     wassup_printf("  read                 Mark the current chat read");
     wassup_printf("  quit                 Stop weewassupd");
     wassup_printf("  debug                Toggle raw JSON logging");
@@ -1039,6 +1089,49 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         else
             wassup_chat_send_text(chat, argv_eol[2]);
     }
+    else if (weechat_strcasecmp(cmd, "upload") == 0)
+    {
+        char expanded[PATH_MAX];
+        char absolute[PATH_MAX];
+        const char *file;
+        struct stat st;
+
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+            return WEECHAT_RC_OK;
+        }
+        if (argc < 3)
+        {
+            wassup_error("usage: /cwassup upload <file> [caption]");
+            return WEECHAT_RC_OK;
+        }
+        wassup_expand_path(argv[2], expanded, sizeof(expanded));
+        file = realpath(expanded, absolute) ? absolute : expanded;
+        if (stat(file, &st) != 0 || !S_ISREG(st.st_mode))
+        {
+            wassup_error("not a file: %s", file);
+            return WEECHAT_RC_OK;
+        }
+        if (!wassup_ipc_is_connected())
+        {
+            wassup_error("not connected to weewassupd (run /cwassup connect)");
+            return WEECHAT_RC_OK;
+        }
+        request = wassup_request_new(wassup_account, "upload");
+        if (request)
+        {
+            json_object_object_add(request, "chat",
+                                   json_object_new_string(chat->jid));
+            json_object_object_add(request, "path",
+                                   json_object_new_string(file));
+            if (argc >= 4)
+                json_object_object_add(request, "caption",
+                                       json_object_new_string(argv_eol[3]));
+            wassup_request_send(wassup_account, request);
+        }
+    }
     else if (weechat_strcasecmp(cmd, "read") == 0)
     {
         chat = wassup_command_chat(buffer);
@@ -1166,6 +1259,14 @@ wassup_config_init(void)
         NULL, 0, 0, "on", NULL, 0,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 
+    wassup_config.look_icat_enabled = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "icat_enabled", "boolean",
+        "Preview images and video first frames via /icat (weechat-icat); "
+        "click a preview or [file] line to open it with xdg-open",
+        NULL, 0, 0, "on", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
     wassup_config.look_color_nick = weechat_config_new_option(
         wassup_config.file, wassup_config.section_look,
         "color_nick", "color",
@@ -1230,6 +1331,24 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
 
     wassup_server_buffer_create(wassup_account);
     wassup_chat_hook_switch();
+    wassup_preview_init();
+
+    weechat_hook_hsignal("weewassup_open_file", &wassup_open_file_cb,
+                         NULL, NULL);
+    {
+        struct t_hashtable *keys;
+
+        keys = weechat_hashtable_new(8, WEECHAT_HASHTABLE_STRING,
+                                     WEECHAT_HASHTABLE_STRING, NULL, NULL);
+        if (keys)
+        {
+            weechat_hashtable_set(keys, "__quiet", "1");
+            weechat_hashtable_set(keys, "@chat(weewassup.*):button1",
+                                  "hsignal:weewassup_open_file");
+            weechat_key_bind("mouse", keys);
+            weechat_hashtable_free(keys);
+        }
+    }
 
     /* Keep natural ordering even if a user lowers the option. */
     history_count = wassup_config.look_history_count;
@@ -1239,7 +1358,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|open|"
-        "history|send|read|quit|debug|version|help",
+        "history|send|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
         "disconnect:   Drop the websocket but keep the paired session\n"
@@ -1250,6 +1369,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "open:         Open a chat, or start a DM with a phone number/JID\n"
         "history:      Load local history into the current chat\n"
         "send:         Send text to the current chat\n"
+        "upload:       Send a file to the current chat\n"
         "read:         Mark the current chat as read\n"
         "quit:         Stop weewassupd\n"
         "debug:        Toggle raw JSON logging\n"
@@ -1258,7 +1378,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|open|"
-        "history|send|read|quit|debug|version|help",
+        "history|send|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 
     weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);
@@ -1270,6 +1390,7 @@ weechat_plugin_end(struct t_weechat_plugin *plugin)
 {
     (void)plugin;
 
+    wassup_preview_shutdown();
     if (wassup_account)
     {
         if (wassup_account->spawn_timer)

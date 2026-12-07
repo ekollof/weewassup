@@ -21,8 +21,10 @@ type App struct {
 	stateDir   string
 	mock       bool
 
-	hub   *hub
-	store *Store
+	hub          *hub
+	store        *Store
+	dlSem        chan struct{}
+	mediaEnabled bool
 
 	container *sqlstore.Container
 	cli       *whatsmeow.Client
@@ -49,15 +51,17 @@ func NewApp(socketPath, stateDir string, mock bool) (*App, error) {
 		return nil, fmt.Errorf("open history store: %w", err)
 	}
 	a := &App{
-		socketPath: socketPath,
-		stateDir:   stateDir,
-		mock:       mock,
-		hub:        newHub(),
-		store:      st,
-		state:      "idle",
-		groupName:  make(map[string]string),
-		groupBusy:  make(map[string]bool),
-		closed:     make(chan struct{}),
+		socketPath:   socketPath,
+		stateDir:     stateDir,
+		mock:         mock,
+		hub:          newHub(),
+		store:        st,
+		dlSem:        make(chan struct{}, 2),
+		mediaEnabled: true,
+		state:        "idle",
+		groupName:    make(map[string]string),
+		groupBusy:    make(map[string]bool),
+		closed:       make(chan struct{}),
 	}
 	if mock {
 		a.state = "connected"
@@ -253,6 +257,8 @@ func (a *App) handle(c *wsClient, req request) {
 		resp.Messages, err = a.history(req.Chat, req.Limit, req.Before)
 	case "send":
 		err = a.Send(ctx, req.Chat, req.Text)
+	case "upload":
+		err = a.Upload(ctx, req.Chat, req.Path, req.Caption)
 	case "read":
 		err = a.Read(ctx, req.Chat, req.MessageID, req.Sender, req.TS)
 	case "version":

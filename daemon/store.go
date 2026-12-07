@@ -20,6 +20,12 @@ type Message struct {
 	Text       string `json:"text"`
 	FromMe     bool   `json:"from_me"`
 	IsGroup    bool   `json:"is_group"`
+
+	MediaKind string `json:"media_kind,omitempty"`
+	MediaPath string `json:"media_path,omitempty"`
+	MediaMIME string `json:"media_mime,omitempty"`
+	MediaName string `json:"media_name,omitempty"`
+	MediaSize int64  `json:"media_size,omitempty"`
 }
 
 // Chat is the persisted view of a conversation.
@@ -81,6 +87,48 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_chat_ts ON messages(chat, ts);
 CREATE INDEX IF NOT EXISTS chats_last_ts ON chats(last_ts);
 `)
+	if err != nil {
+		return err
+	}
+	for _, col := range []struct {
+		name string
+		decl string
+	}{
+		{"media_kind", "TEXT NOT NULL DEFAULT ''"},
+		{"media_path", "TEXT NOT NULL DEFAULT ''"},
+		{"media_mime", "TEXT NOT NULL DEFAULT ''"},
+		{"media_name", "TEXT NOT NULL DEFAULT ''"},
+		{"media_size", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := s.ensureColumn("messages", col.name, col.decl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) ensureColumn(table, column, decl string) error {
+	rows, err := s.db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + decl)
 	return err
 }
 
@@ -99,9 +147,11 @@ type execer interface {
 func (s *Store) insertMessageTx(ex execer, m Message) (bool, error) {
 	res, err := ex.Exec(`
 INSERT OR IGNORE INTO messages
-    (chat, id, sender, sender_name, ts, text, from_me, is_group)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.Chat, m.ID, m.Sender, m.SenderName, m.TS, m.Text, boolInt(m.FromMe), boolInt(m.IsGroup))
+    (chat, id, sender, sender_name, ts, text, from_me, is_group,
+     media_kind, media_path, media_mime, media_name, media_size)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.Chat, m.ID, m.Sender, m.SenderName, m.TS, m.Text, boolInt(m.FromMe), boolInt(m.IsGroup),
+		m.MediaKind, m.MediaPath, m.MediaMIME, m.MediaName, m.MediaSize)
 	if err != nil {
 		return false, err
 	}
@@ -228,7 +278,8 @@ func (s *Store) Messages(chat string, limit int, before int64) ([]Message, error
 	if limit <= 0 || limit > 1000 {
 		limit = 50
 	}
-	q := `SELECT chat, id, sender, sender_name, ts, text, from_me, is_group
+	q := `SELECT chat, id, sender, sender_name, ts, text, from_me, is_group,
+	             media_kind, media_path, media_mime, media_name, media_size
 	      FROM messages WHERE chat = ?`
 	args := []any{chat}
 	if before > 0 {
@@ -247,7 +298,9 @@ func (s *Store) Messages(chat string, limit int, before int64) ([]Message, error
 		var m Message
 		var fromMe, isGroup int
 		if err := rows.Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS,
-			&m.Text, &fromMe, &isGroup); err != nil {
+			&m.Text, &fromMe, &isGroup,
+			&m.MediaKind, &m.MediaPath, &m.MediaMIME, &m.MediaName,
+			&m.MediaSize); err != nil {
 			return nil, err
 		}
 		m.FromMe = fromMe != 0
@@ -268,6 +321,18 @@ func (s *Store) Stats() (chats int, messages int) {
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM chats`).Scan(&chats)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&messages)
 	return
+}
+
+// SetMedia records a downloaded file for an existing message.
+func (s *Store) SetMedia(chat, id, path, mime string, size int64, kind, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`
+UPDATE messages SET media_path = ?, media_mime = ?, media_size = ?,
+                    media_kind = ?, media_name = ?
+WHERE chat = ? AND id = ?`,
+		path, mime, size, kind, name, chat, id)
+	return err
 }
 
 func boolInt(v bool) int {

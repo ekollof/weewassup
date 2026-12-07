@@ -2,6 +2,10 @@ package main
 
 import (
 	"fmt"
+	"mime"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/types"
@@ -74,6 +78,43 @@ func (a *App) mockSend(chat, text string, jid types.JID) error {
 		Text:       text,
 		FromMe:     true,
 		IsGroup:    jid.Server == types.GroupServer,
+	}
+	if _, err := a.store.InsertMessage(m); err != nil {
+		return err
+	}
+	a.hub.broadcast(eventMessage{Event: "message", Message: m})
+	return nil
+}
+
+func (a *App) mockUpload(chat, path, caption string, jid types.JID) error {
+	name := path
+	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {
+		name = name[i+1:]
+	}
+	mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	kind := guessMediaKind(name, mimeType)
+	var size int64
+	if st, err := os.Stat(path); err == nil {
+		size = st.Size()
+	}
+	m := Message{
+		Chat:       chat,
+		ChatName:   a.chatName(chat, ""),
+		ID:         fmt.Sprintf("mock-%d", time.Now().UnixNano()),
+		Sender:     "mock@s.whatsapp.net",
+		SenderName: "me",
+		TS:         time.Now().Unix(),
+		Text:       mediaLabel(kind, name, caption),
+		FromMe:     true,
+		IsGroup:    jid.Server == types.GroupServer,
+		MediaKind:  kind,
+		MediaPath:  path,
+		MediaMIME:  mimeType,
+		MediaName:  name,
+		MediaSize:  size,
 	}
 	if _, err := a.store.InsertMessage(m); err != nil {
 		return err

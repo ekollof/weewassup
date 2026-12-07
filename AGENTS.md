@@ -20,7 +20,8 @@ Dependencies: WeeChat 4.x headers, json-c, pkg-config, Go 1.26+.
 weewassup.c     plugin init, config, /cwassup, JSON event dispatch
 wassup_ipc.c    unix socket (0600), line framing, daemon spawn/double-fork
 wassup_chat.c   chat model, buffers, history, read receipts
-daemon/         whatsmeow client, SQLite session + local history, JSON protocol
+wassup_preview.c /icat previews, ffmpeg frames, xdg-open tags
+daemon/         whatsmeow client, SQLite session + local history, media, protocol
 ```
 
 - One JSON object per line in both directions. Requests have `id` + `cmd`;
@@ -69,13 +70,27 @@ the shell itself. Use `pkill -f '[w]eewassupd --mock'`.
 Unload then wait before loading again; WeeChat rejects an immediate reload
 with "a plugin with same name already exists" until buffers are gone.
 
-## Media previews
+## Media
 
-Not implemented yet. The daemon must download/decrypt media first; then the
-weechat-icat invocation, image-dimension probe and ffmpeg first-frame code
-from `weeslack-c/slack_event.c` can be lifted into a generic
-`wassup_preview.c`. Do not add dead preview code before a real media path
-exists.
+Incoming media is downloaded by the daemon into
+`state_dir/media/<safe-jid>/<safe-id>.<ext>` (0600, cap 100 MiB) and announced
+with a `media` event. Uploads take a local absolute path and are sent with
+`whatsmeow.Upload`. History-sync media keeps metadata but is not downloaded
+(the keys are not retained in SQLite).
+
+`wassup_preview.c` is adapted from `weeslack-c/slack_event.c`:
+
+- `/icat` availability is probed, never assumed.
+- Preview commands run through a 50 ms queue so Python is not re-entered from
+  a nested handler.
+- Videos get `<video>.frame-<mtime>-<size>.png` via ffmpeg; clicking the frame
+  resolves back to the video.
+- File tags use the `weeslack_file_<hex(realpath)>` prefix so the vendored
+  patched `icat.py` and the mouse handler agree.
+- `wassup_preview_shutdown()` must run before buffers are closed on unload.
+
+Do not call `/icat` or `xdg-open` directly from a message handler; queue it.
+Do not add preview code for media without a real downloaded path.
 
 ## Style
 

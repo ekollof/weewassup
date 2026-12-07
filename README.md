@@ -10,9 +10,11 @@ whatsmeow; the C plugin only owns WeeChat buffers, commands and the local
 JSON protocol. That keeps the plugin small and the protocol layer
 maintainable.
 
-**Status:** text MVP. Pairing (QR and phone code), live messages, sending,
-receipts, contact/group names, initial history sync and local history are
-implemented. Media, reactions, edits, typing and presence are not yet.
+**Status:** text + media. Pairing (QR and phone code), live messages, sending,
+receipts, contact/group names, initial history sync, local history, image /
+video / audio / document download, file upload, and `/icat` previews with
+click-to-open are implemented. Reactions, edits, typing and presence are not
+yet.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -42,10 +44,12 @@ Dependencies:
 - WeeChat development headers (`weechat-dev` / `weechat-devel`), 4.x
 - json-c, pkg-config
 - Go 1.26+ (pure-Go SQLite via `modernc.org/sqlite`; no CGO)
+- Optional: `icat.py` (weechat-icat) for previews; `ffmpeg` for video frames
 
 ```sh
 make            # weewassup.so + daemon/weewassupd
 make install    # ~/.local/share/weechat/plugins + ~/.local/bin
+make install-icat  # only if you do not already have icat.py
 make test       # mock daemon integration test
 ```
 
@@ -107,6 +111,7 @@ Logout / unlink:
 | `/cwassup open <name\|jid\|phone>` | Open a chat or start a DM |
 | `/cwassup history [count]` | Load local history into the current chat |
 | `/cwassup send <text>` | Send text to the current chat |
+| `/cwassup upload <file> [caption]` | Send a file to the current chat |
 | `/cwassup read` | Mark the current chat read |
 | `/cwassup quit` | Stop `weewassupd` |
 | `/cwassup debug` | Toggle raw JSON traffic logging |
@@ -133,6 +138,7 @@ Local variables: `type`, `server`, `channel`, `wassup_jid`, `wassup_kind`,
 | `daemon.auto_connect` | on | Connect on plugin load (respects `weechat -a`) |
 | `look.history_count` | 100 | Messages loaded on first focus |
 | `look.read_on_focus` | on | Send read receipts when focusing a chat |
+| `look.icat_enabled` | on | `/icat` previews + click-to-open |
 | `look.debug` | off | Log raw JSON in the server buffer |
 | `look.color_nick` | cyan | Other users' nick color |
 | `look.color_self` | green | Own nick color |
@@ -150,18 +156,48 @@ History sync is bounded by what the phone chooses to send. Messages from
 before pairing may be incomplete. There is no API to page backwards through
 WhatsApp's cloud archive.
 
-## Media previews (not in the MVP)
+## Media
 
-The rendering half of `weeslack-c`'s preview code is reusable: the
-weechat-icat invocation (`/icat -print_immediately -quiet -columns 40 ...`),
-image dimension probing, and first-frame video thumbnails via ffmpeg are
-independent of Slack. The missing half is protocol work: the daemon must
-download and decrypt media with whatsmeow (`client.Download`) and hand the
-plugin an absolute local path. Once that exists, `wassup_preview.c` can be
-lifted from `slack_event.c` almost verbatim.
+Incoming image, video, audio, document and sticker messages are stored in the
+message row. The daemon downloads files up to 100 MiB to:
 
-Until then, non-text messages are summarised: `[image]`, `[video]`,
-`[voice message]`, `[document: name]`, `[sticker]`, `[location]`, etc.
+```text
+$XDG_DATA_HOME/weewassup/media/<chat-jid>/<message-id>.<ext>
+```
+
+Files are `0600`, directories `0700`. Disable downloads with
+`weewassupd --no-media` (run it yourself or restart the daemon).
+
+After the message line, the plugin prints a dim `[file] name (size)` line and,
+when `look.icat_enabled` is on:
+
+- images: `/icat` preview,
+- videos: first frame extracted with `ffmpeg` into
+  `<file>.frame-<mtime>-<size>.png`, then `/icat`,
+- audio/documents/stickers: no preview; the path line is still clickable.
+
+Click a preview row or the `[file]` line to open the real file with
+`xdg-open`. Clicking a video frame opens the video, not the thumbnail. The
+clickable tag is the same `weeslack_file_<hex>` tag emitted by the patched
+`icat.py` used by `weeslack-c`.
+
+Upload:
+
+```text
+/cwassup upload /path/to/image.jpg holiday photo
+```
+
+The daemon detects image/video/audio/document by extension and MIME, uploads
+and sends it. Files up to 100 MiB.
+
+Media from the **initial history sync** is stored as a summary (kind, MIME,
+name, size) but not downloaded: the sync blob does not retain the media keys
+after ingestion, and old WhatsApp media is frequently expired. Live media is
+downloaded normally.
+
+`tools/icat.py` is vendored (MIT, see `tools/README.md`). `make install-icat`
+installs it only when no `icat.py` exists, so it will not overwrite a working
+setup.
 
 ## Daemon protocol
 
@@ -173,6 +209,7 @@ Requests carry an `id`; replies echo `id` and `cmd`.
 {"id":2,"cmd":"send","chat":"15551230001@s.whatsapp.net","text":"hi"}
 {"id":3,"cmd":"history","chat":"...","limit":100,"before":0}
 {"id":4,"cmd":"read","chat":"...","message_id":"...","sender":"...","ts":1700000000}
+{"id":5,"cmd":"upload","chat":"...","path":"/abs/file.jpg","caption":"hi"}
 ```
 
 Events:
@@ -183,6 +220,7 @@ Events:
 {"event":"paircode","code":"ABCD-EFGH"}
 {"event":"chat","jid":"...","name":"Alice","kind":"dm","unread":0,"last_ts":1700000000}
 {"event":"message","chat":"...","id":"...","sender":"...","sender_name":"Alice","ts":1700000000,"text":"hi","from_me":false,"is_group":false}
+{"event":"media","chat":"...","id":"...","path":"/abs/file.jpg","kind":"image","mime":"image/jpeg","size":1234}
 {"event":"sync","chats":12,"messages":340}
 {"event":"error","message":"..."}
 ```
@@ -214,7 +252,9 @@ Manual end-to-end check without a phone:
 | `weewassup.c` | plugin entry, config, commands, JSON event dispatch |
 | `wassup_ipc.c` | unix socket, line framing, daemon spawn |
 | `wassup_chat.c` | buffers, chat model, history/receipts |
-| `daemon/` | Go sidecar (whatsmeow, SQLite, protocol) |
+| `wassup_preview.c` | `/icat` previews, ffmpeg frames, xdg-open tags |
+| `daemon/` | Go sidecar (whatsmeow, SQLite, media, protocol) |
+| `tools/icat.py` | vendored clickable weechat-icat (MIT) |
 | `tests/` | mock integration test |
 
 ## License

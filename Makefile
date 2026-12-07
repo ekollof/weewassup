@@ -38,7 +38,9 @@ else
   BINDIR ?= $(HOME)/.local/bin
 endif
 
-SRCS = $(PLUGIN_NAME).c wassup_ipc.c wassup_chat.c
+ICAT_DIR ?= $(HOME)/.local/share/weechat/python/autoload
+
+SRCS = $(PLUGIN_NAME).c wassup_ipc.c wassup_chat.c wassup_preview.c
 OBJS = $(SRCS:.c=.o)
 
 ASAN_LIB := $(shell $(CC) -print-file-name=libasan.so)
@@ -76,6 +78,18 @@ install: all
 	install -m 755 $(DAEMON_FILE) $(DESTDIR)$(BINDIR)/
 	@echo "Installed $(LIBDIR)/$(PLUGIN_FILE)"
 	@echo "Installed $(BINDIR)/weewassupd"
+	@if [ ! -e "$(ICAT_DIR)/icat.py" ]; then \
+	  echo "No /icat script found; run 'make install-icat' for image previews."; \
+	fi
+
+install-icat:
+	install -d $(DESTDIR)$(ICAT_DIR)
+	@if [ -e "$(DESTDIR)$(ICAT_DIR)/icat.py" ]; then \
+	  echo "$(DESTDIR)$(ICAT_DIR)/icat.py already exists; not overwriting."; \
+	else \
+	  install -m 644 tools/icat.py "$(DESTDIR)$(ICAT_DIR)/icat.py"; \
+	  echo "Installed icat.py; /script load icat.py if WeeChat is running."; \
+	fi
 
 uninstall:
 	rm -f $(DESTDIR)$(LIBDIR)/$(PLUGIN_FILE)
@@ -84,4 +98,4 @@ uninstall:
 test: all
 	./tests/run.sh
 
-.PHONY: all clean install uninstall asan asan-install test
+.PHONY: all clean install install-icat uninstall asan asan-install test

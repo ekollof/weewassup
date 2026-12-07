@@ -25,6 +25,7 @@ func main() {
 		stateDir = flag.String("state-dir", "", "state directory")
 		logPath  = flag.String("log", "", "log file")
 		mock     = flag.Bool("mock", false, "serve fake chats without connecting to WhatsApp")
+		noMedia  = flag.Bool("no-media", false, "do not download incoming media")
 		debug    = flag.Bool("debug", false, "verbose logging")
 		showVer  = flag.Bool("version", false, "print version")
 	)
@@ -64,6 +65,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("init: %v", err)
 	}
+	app.mediaEnabled = !*noMedia
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)

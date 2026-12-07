@@ -345,6 +345,7 @@ func (a *App) onMessage(evt *events.Message) {
 	if text == "" {
 		return
 	}
+	media := mediaRefFromMessage(evt.Message)
 	chat := info.Chat.String()
 	isGroup := info.IsGroup
 	if isGroup {
@@ -376,6 +377,12 @@ func (a *App) onMessage(evt *events.Message) {
 	if !isGroup && m.ChatName == "" && info.PushName != "" {
 		m.ChatName = info.PushName
 	}
+	if media != nil {
+		m.MediaKind = media.Kind
+		m.MediaMIME = media.MIME
+		m.MediaName = media.Name
+		m.MediaSize = int64(media.Size)
+	}
 	inserted, err := a.store.InsertMessage(m)
 	if err != nil {
 		log.Printf("store message: %v", err)
@@ -392,6 +399,9 @@ func (a *App) onMessage(evt *events.Message) {
 	a.hub.broadcast(eventMessage{Event: "message", Message: m})
 	if c, err := a.store.Chat(chat); err == nil {
 		a.hub.broadcast(eventChat{Event: "chat", Chat: c})
+	}
+	if media != nil && !info.IsFromMe {
+		a.queueDownload(chat, info.ID, media)
 	}
 }
 
@@ -427,6 +437,15 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			if text == "" {
 				continue
 			}
+			media := mediaRefFromMessage(wm.GetMessage())
+			var mediaKind, mediaMIME, mediaName string
+			var mediaSize int64
+			if media != nil {
+				mediaKind = media.Kind
+				mediaMIME = media.MIME
+				mediaName = media.Name
+				mediaSize = int64(media.Size)
+			}
 			key := wm.GetKey()
 			sender := key.GetParticipant()
 			if sender == "" {
@@ -451,6 +470,10 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				Text:       text,
 				FromMe:     key.GetFromMe(),
 				IsGroup:    isGroup,
+				MediaKind:  mediaKind,
+				MediaMIME:  mediaMIME,
+				MediaName:  mediaName,
+				MediaSize:  mediaSize,
 			})
 		}
 		_ = a.store.UpsertChat(Chat{

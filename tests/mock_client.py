@@ -2,8 +2,10 @@
 """Integration test for the mock weewassupd protocol."""
 
 import json
+import os
 import socket
 import sys
+import tempfile
 import time
 
 
@@ -88,6 +90,20 @@ def main():
                  sender=dm["jid"], ts=1700000000)
     resp = c.wait(rid)
     assert resp["ok"], resp
+
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+        f.write(b"\x89PNG\r\n\x1a\n")
+        media_path = f.name
+    try:
+        rid = c.send("upload", chat=dm["jid"], path=media_path,
+                     caption="attachment")
+        resp = c.wait(rid)
+        assert resp["ok"], resp
+        if not any(e.get("event") == "message" and
+                   e.get("media_path") == media_path for e in c.events):
+            fail("upload did not emit a media message event")
+    finally:
+        os.unlink(media_path)
 
     rid = c.send("quit")
     resp = c.wait(rid)

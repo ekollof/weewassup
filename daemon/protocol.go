@@ -16,6 +16,8 @@ type request struct {
 	Chat      string `json:"chat,omitempty"`
 	Text      string `json:"text,omitempty"`
 	Phone     string `json:"phone,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Caption   string `json:"caption,omitempty"`
 	MessageID string `json:"message_id,omitempty"`
 	Sender    string `json:"sender,omitempty"`
 	TS        int64  `json:"ts,omitempty"`
