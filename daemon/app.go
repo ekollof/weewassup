@@ -492,6 +492,14 @@ func (a *App) refreshVerifiedNames() int {
 		if err != nil || jid.Server == types.GroupServer {
 			return
 		}
+		if jid.Server == types.HiddenUserServer && a.cli != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			pn, err := a.cli.Store.LIDs.GetPNForLID(ctx, jid)
+			cancel()
+			if err == nil && !pn.IsEmpty() {
+				jid = pn
+			}
+		}
 		key := jid.ToNonAD().String()
 		if _, ok := seen[key]; ok {
 			return

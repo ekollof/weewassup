@@ -201,7 +201,8 @@ func (s *Store) InsertBatch(msgs []Message) (int, error) {
 			_, err = tx.Exec(`
 UPDATE messages SET sender = ?, sender_name = ?
 WHERE chat = ? AND id = ?
-  AND (sender_name = '' OR sender = chat)`,
+  AND (sender_name = '' OR sender = chat
+       OR sender_name = substr(sender, 1, instr(sender, '@') - 1))`,
 				m.Sender, m.SenderName, m.Chat, m.ID)
 			if err != nil {
 				tx.Rollback()
@@ -339,7 +340,9 @@ func (s *Store) SetSenderName(sender, name string) error {
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`
 UPDATE messages SET sender_name = ?
-WHERE sender = ? AND (sender_name = '' OR sender_name = substr(sender, 1, instr(sender, '@') - 1))`,
+WHERE sender = ?
+  AND (sender_name = '' OR sender_name = substr(sender, 1, instr(sender, '@') - 1)
+       OR (sender_name <> '' AND sender_name NOT GLOB '*[^0-9]*'))`,
 		name, sender)
 	return err
 }
@@ -349,7 +352,9 @@ WHERE sender = ? AND (sender_name = '' OR sender_name = substr(sender, 1, instr(
 func (s *Store) UnresolvedSenders() ([]string, error) {
 	rows, err := s.db.Query(`
 SELECT DISTINCT sender FROM messages
-WHERE sender_name = '' OR sender_name = substr(sender, 1, instr(sender, '@') - 1)`)
+WHERE sender_name = ''
+   OR sender_name = substr(sender, 1, instr(sender, '@') - 1)
+   OR (sender_name <> '' AND sender_name NOT GLOB '*[^0-9]*')`)
 	if err != nil {
 		return nil, err
 	}

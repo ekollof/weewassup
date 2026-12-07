@@ -357,11 +357,18 @@ func (a *App) onMessage(evt *events.Message) {
 	}
 	sender := info.Sender.String()
 	senderName := info.PushName
+	bizName := ""
 	if info.IsFromMe {
 		sender = a.selfJID()
 		senderName = "me"
 	} else if senderName == "" {
 		senderName = a.displayName(info.Sender, "")
+	}
+	if !info.IsFromMe && info.VerifiedName != nil && info.VerifiedName.Details != nil {
+		if biz := info.VerifiedName.Details.GetVerifiedName(); biz != "" {
+			senderName = biz
+			bizName = biz
+		}
 	}
 
 	m := Message{
@@ -380,6 +387,9 @@ func (a *App) onMessage(evt *events.Message) {
 	}
 	if !isGroup && m.ChatName == "" && info.PushName != "" {
 		m.ChatName = info.PushName
+	}
+	if bizName != "" && !isGroup {
+		m.ChatName = bizName
 	}
 	if media != nil {
 		m.MediaKind = media.Kind
@@ -470,6 +480,12 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				sender = chat
 			}
 			senderName := wm.GetPushName()
+			if biz := wm.GetVerifiedBizName(); biz != "" {
+				senderName = biz
+				if !isGroup {
+					name = biz
+				}
+			}
 			if key.GetFromMe() {
 				sender = me
 				senderName = "me"
