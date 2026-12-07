@@ -273,6 +273,7 @@ func (a *App) handle(c *wsClient, req request) {
 	case "version":
 		resp.Version = version
 	case "names":
+		a.refreshVerifiedNames()
 		resp.Updated = a.refreshChatNames()
 	case "sender_names":
 		a.refreshSenderNames()
@@ -473,7 +474,83 @@ func (a *App) syncContacts() {
 	if all, err := a.cli.Store.Contacts.GetAllContacts(ctx); err == nil {
 		log.Printf("contact app-state sync: %d contacts", len(all))
 	}
+	a.refreshVerifiedNames()
 	a.refreshChatNames()
+}
+
+// refreshVerifiedNames asks the server for profiles of unresolved chats and
+// senders. Regular users have no name there, but business accounts expose a
+// verified name, which WhatsApp Web also shows.
+func (a *App) refreshVerifiedNames() int {
+	if a.cli == nil || a.mock {
+		return 0
+	}
+	seen := make(map[string]struct{})
+	var jids []types.JID
+	add := func(s string) {
+		jid, err := parseJID(s)
+		if err != nil || jid.Server == types.GroupServer {
+			return
+		}
+		key := jid.ToNonAD().String()
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		jids = append(jids, jid)
+	}
+	if chats, err := a.store.ListChats(2000); err == nil {
+		for _, c := range chats {
+			if c.Name == "" || c.Name == c.JID {
+				add(c.JID)
+			}
+		}
+	}
+	if senders, err := a.store.UnresolvedSenders(); err == nil {
+		for _, s := range senders {
+			add(s)
+		}
+	}
+	if len(jids) == 0 {
+		return 0
+	}
+	updated := 0
+	for start := 0; start < len(jids); start += 20 {
+		end := start + 20
+		if end > len(jids) {
+			end = len(jids)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		info, err := a.cli.GetUserInfo(ctx, jids[start:end])
+		cancel()
+		if err != nil {
+			log.Printf("profile lookup: %v", err)
+			continue
+		}
+		for jid, ui := range info {
+			var name string
+			if ui.VerifiedName != nil && ui.VerifiedName.Details != nil {
+				name = ui.VerifiedName.Details.GetVerifiedName()
+			}
+			if name == "" {
+				if ci, err := a.cli.Store.Contacts.GetContact(
+					context.Background(), jid); err == nil {
+					name = ci.BusinessName
+				}
+			}
+			if name == "" {
+				continue
+			}
+			if err := a.store.SetChatName(jid.String(), name); err == nil {
+				updated++
+			}
+			_ = a.store.SetSenderName(jid.String(), name)
+		}
+	}
+	if updated > 0 {
+		log.Printf("profile lookup: %d verified names", updated)
+	}
+	return updated
 }
 
 func (a *App) chatName(jid, fallback string) string {
