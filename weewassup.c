@@ -453,8 +453,20 @@ wassup_handle_response(struct json_object *obj)
     if (strcmp(cmd, "login") == 0 || strcmp(cmd, "reconnect") == 0)
     {
         const char *state = wassup_jstr(obj, "state");
-        wassup_printf("%sWhatsApp: %s", weechat_prefix("network"),
-                      state ? state : "ok");
+        const char *me = wassup_jstr(obj, "me");
+
+        /* "connecting" is transient; ask for the settled state. */
+        if (state && strcmp(state, "connecting") == 0)
+        {
+            struct json_object *status =
+                wassup_request_new(wassup_account, "status");
+            if (status)
+                wassup_request_send(wassup_account, status);
+        }
+        else if (state)
+        {
+            wassup_account_set_state(state, me, NULL);
+        }
     }
     else if (strcmp(cmd, "logout") == 0)
     {
@@ -767,9 +779,6 @@ wassup_spawn_retry_cb(const void *pointer, void *data, int remaining_calls)
         request = wassup_request_new(wassup_account, "chats");
         if (request)
             wassup_request_send(wassup_account, request);
-        request = wassup_request_new(wassup_account, "status");
-        if (request)
-            wassup_request_send(wassup_account, request);
         return WEECHAT_RC_OK;
     }
 
@@ -814,9 +823,6 @@ wassup_daemon_connect(int login)
                 wassup_request_send(wassup_account, request);
         }
         request = wassup_request_new(wassup_account, "chats");
-        if (request)
-            wassup_request_send(wassup_account, request);
-        request = wassup_request_new(wassup_account, "status");
         if (request)
             wassup_request_send(wassup_account, request);
         return;

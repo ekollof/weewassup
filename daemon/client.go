@@ -76,6 +76,9 @@ func (a *App) loginLocked(ctx context.Context) error {
 			a.setState("disconnected", "", "")
 			return err
 		}
+		if a.cli.IsLoggedIn() {
+			a.setState("connected", a.cli.Store.ID.String(), "")
+		}
 		return nil
 	}
 
