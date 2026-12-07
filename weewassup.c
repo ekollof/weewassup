@@ -758,11 +758,14 @@ wassup_spawn_retry_cb(const void *pointer, void *data, int remaining_calls)
     if (remaining_calls <= 1)
     {
         char path[1024];
+        char state[1024];
+
         wassup_expand_path(weechat_config_string(wassup_config.daemon_path),
                            path, sizeof(path));
+        wassup_resolve_state_dir(state, sizeof(state));
         wassup_error("weewassupd did not start (%s). Install it with "
-                     "'make install' or set daemon.path.",
-                     path[0] ? path : "weewassupd");
+                     "'make install' or set daemon.path; log: %s/weewassupd.log",
+                     path[0] ? path : "weewassupd", state);
         if (wassup_account->spawn_timer)
         {
             weechat_unhook(wassup_account->spawn_timer);

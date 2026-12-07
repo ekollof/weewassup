@@ -44,6 +44,10 @@ func main() {
 	if sock == "" {
 		sock = defaultSocketPath(dir)
 	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		fmt.Fprintf(os.Stderr, "weewassupd: create state dir: %v\n", err)
+		os.Exit(1)
+	}
 
 	if *logPath != "" {
 		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
