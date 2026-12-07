@@ -102,6 +102,47 @@ wassup_sanitize_nick(char *s)
     }
 }
 
+/* Drop an incomplete multi-byte UTF-8 sequence at the end of a string.
+ * snprintf byte truncation can otherwise hand invalid UTF-8 to Python
+ * plugins that iterate buffers. */
+void
+wassup_utf8_trim(char *s)
+{
+    size_t len;
+
+    if (!s)
+        return;
+    len = strlen(s);
+    while (len > 0)
+    {
+        unsigned char last = (unsigned char)s[len - 1];
+        size_t start, need;
+        unsigned char lead;
+
+        if ((last & 0x80) == 0)
+            return;
+        start = len - 1;
+        while (start > 0 && ((unsigned char)s[start] & 0xC0) == 0x80)
+            start--;
+        lead = (unsigned char)s[start];
+        if ((lead & 0xE0) == 0xC0)
+            need = 2;
+        else if ((lead & 0xF0) == 0xE0)
+            need = 3;
+        else if ((lead & 0xF8) == 0xF0)
+            need = 4;
+        else
+        {
+            s[start] = '\0';
+            return;
+        }
+        if (len - start >= need)
+            return;
+        s[start] = '\0';
+        len = start;
+    }
+}
+
 static struct t_wassup_chat *
 wassup_chat_alloc(struct t_wassup_account *account, const char *jid,
                   const char *name, const char *kind)
@@ -205,6 +246,7 @@ wassup_chat_buffer_create(struct t_wassup_chat *chat)
 
     snprintf(slug, sizeof(slug), "%s", wassup_chat_display_name(chat));
     wassup_sanitize_ident(slug, sizeof(slug));
+    wassup_utf8_trim(slug);
     snprintf(name, sizeof(name), "default.%s", slug);
     while (wassup_buffer_name_taken(name) && suffix < 1000)
     {
@@ -225,6 +267,7 @@ wassup_chat_buffer_create(struct t_wassup_chat *chat)
     snprintf(short_name, sizeof(short_name), "%s", wassup_chat_display_name(chat));
     if (strlen(short_name) > 32)
         short_name[32] = '\0';
+    wassup_utf8_trim(short_name);
 
     weechat_buffer_set(buffer, "localvar_set_type",
                        (chat->kind && strcmp(chat->kind, "group") == 0)
@@ -413,6 +456,7 @@ wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
              from_me ? "me" : ((sender_name && sender_name[0])
                                    ? sender_name : "unknown"));
     wassup_sanitize_nick(nick);
+    wassup_utf8_trim(nick);
 
     if (from_me)
         color = wassup_color_option(wassup_config.look_color_self, "green");
@@ -575,6 +619,7 @@ wassup_chat_rename_sender(const char *jid, const char *name)
 
     snprintf(clean, sizeof(clean), "%s", name);
     wassup_sanitize_nick(clean);
+    wassup_utf8_trim(clean);
     if (!clean[0])
         return;
 

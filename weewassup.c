@@ -180,6 +180,7 @@ wassup_printf(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(message, sizeof(message), fmt, ap);
     va_end(ap);
+    wassup_utf8_trim(message);
     weechat_printf(wassup_account ? wassup_account->server_buffer : NULL,
                    "%s", message);
 }
@@ -193,6 +194,7 @@ wassup_error(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(message, sizeof(message), fmt, ap);
     va_end(ap);
+    wassup_utf8_trim(message);
     weechat_printf(wassup_account ? wassup_account->server_buffer : NULL,
                    "%sweewassup: %s", weechat_prefix("error"), message);
 }
@@ -243,6 +245,7 @@ wassup_debug_line(const char *direction, const char *line)
     if (!weechat_config_boolean(wassup_config.look_debug) || !line)
         return;
     snprintf(trimmed, sizeof(trimmed), "%s", line);
+    wassup_utf8_trim(trimmed);
     wassup_printf("%s[%s] %s", weechat_color("darkgray"), direction, trimmed);
 }
 
@@ -412,6 +415,7 @@ wassup_handle_chat(struct json_object *obj)
                  (name && name[0]) ? name : jid);
         if (strlen(short_name) > 32)
             short_name[32] = '\0';
+        wassup_utf8_trim(short_name);
         weechat_buffer_set(chat->buffer, "short_name", short_name);
     }
 }
