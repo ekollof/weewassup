@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -22,13 +23,15 @@ type App struct {
 	stateDir   string
 	mock       bool
 
-	hub          *hub
-	store        *Store
-	dlSem        chan struct{}
-	mediaEnabled bool
-	namesMu      sync.Mutex
-	syncMu       sync.Mutex
-	syncWait     map[string]chan struct{}
+	hub            *hub
+	store          *Store
+	dlSem          chan struct{}
+	mediaEnabled   bool
+	namesMu        sync.Mutex
+	syncMu         sync.Mutex
+	syncWait       map[string]chan struct{}
+	contactMu      sync.Mutex
+	contactsSynced bool
 
 	container *sqlstore.Container
 	cli       *whatsmeow.Client
@@ -418,14 +421,14 @@ func (a *App) refreshSenderNames() {
 	if a.cli == nil || a.mock {
 		return
 	}
-	senders, err := a.store.LIDSenders()
+	senders, err := a.store.UnresolvedSenders()
 	if err != nil {
 		return
 	}
 	var names []senderName
 	for _, sender := range senders {
 		jid, err := parseJID(sender)
-		if err != nil || jid.Server != types.HiddenUserServer {
+		if err != nil || jid.Server == types.GroupServer {
 			continue
 		}
 		name := a.displayName(jid, "")
@@ -440,6 +443,37 @@ func (a *App) refreshSenderNames() {
 	if len(names) > 0 {
 		a.hub.broadcast(eventSenderNames{Event: "sender_names", Names: names})
 	}
+}
+
+// syncContacts performs the app-state contact sync. WhatsApp keeps the
+// address book names in the critical_unblock_low app state, not in history
+// sync; without this, contacts saved on the phone stay as phone numbers.
+func (a *App) syncContacts() {
+	if a.cli == nil || a.mock {
+		return
+	}
+	a.contactMu.Lock()
+	if a.contactsSynced {
+		a.contactMu.Unlock()
+		return
+	}
+	a.contactsSynced = true
+	a.contactMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	log.Printf("contact app-state sync: start")
+	if err := a.cli.FetchAppState(ctx, appstate.WAPatchCriticalUnblockLow, true, false); err != nil {
+		log.Printf("contact app-state sync: %v", err)
+		a.contactMu.Lock()
+		a.contactsSynced = false
+		a.contactMu.Unlock()
+		return
+	}
+	if all, err := a.cli.Store.Contacts.GetAllContacts(ctx); err == nil {
+		log.Printf("contact app-state sync: %d contacts", len(all))
+	}
+	a.refreshChatNames()
 }
 
 func (a *App) chatName(jid, fallback string) string {

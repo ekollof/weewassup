@@ -309,6 +309,7 @@ func (a *App) handleEvent(raw any) {
 			me = a.cli.Store.ID.String()
 		}
 		a.setState("connected", me, "")
+		go a.syncContacts()
 	case *events.Disconnected:
 		a.setState("disconnected", "", "")
 	case *events.LoggedOut:

@@ -344,9 +344,12 @@ WHERE sender = ? AND (sender_name = '' OR sender_name = substr(sender, 1, instr(
 	return err
 }
 
-// LIDSenders lists distinct LID senders in stored messages.
-func (s *Store) LIDSenders() ([]string, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT sender FROM messages WHERE sender LIKE '%@lid'`)
+// UnresolvedSenders lists distinct senders whose stored display name is
+// still the JID user or empty.
+func (s *Store) UnresolvedSenders() ([]string, error) {
+	rows, err := s.db.Query(`
+SELECT DISTINCT sender FROM messages
+WHERE sender_name = '' OR sender_name = substr(sender, 1, instr(sender, '@') - 1)`)
 	if err != nil {
 		return nil, err
 	}
