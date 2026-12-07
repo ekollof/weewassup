@@ -41,8 +41,10 @@ daemon/         whatsmeow client, SQLite session + local history, media, protoco
 - Socket must stay `0600`; reject/ignore other users' connections.
 - Remote text is untrusted: `wassup_clean_text()` strips control bytes
   (including WeeChat color `\x19`) and newlines before printing.
-- Do not create buffers for every historical chat on connect; buffers are
-  created on message or `/cwassup open`.
+- Do not create buffers for every historical chat on connect unless
+  `look.create_buffers` is on; history must still load only on focus.
+- Chats with no messages are not given buffers. Buffers idle longer than
+  `look.hide_after_days` are hidden; live messages and `/cwassup open` unhide.
 - History and chat events are served from SQLite; do not turn them into
   network requests per buffer.
 - Group name resolution (`GetGroupInfo`) is on-demand and cached; keep it

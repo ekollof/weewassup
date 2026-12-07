@@ -128,6 +128,13 @@ Buffers:
 Local variables: `type`, `server`, `channel`, `wassup_jid`, `wassup_kind`,
 `wassup_account`.
 
+With `look.create_buffers` on (default), every known chat gets a buffer at
+login. Chats with no messages yet are skipped. Buffers with no activity for
+`look.hide_after_days` (default 30) are hidden from the buflist; a new message
+or `/cwassup open <chat>` unhides them. `/cwassup chats` still lists hidden
+chats. Set `hide_after_days` to `0` to keep everything visible, or
+`create_buffers` to `off` for lazy creation.
+
 ## Configuration (`weewassup.conf`)
 
 | Option | Default | Meaning |
@@ -140,6 +147,8 @@ Local variables: `type`, `server`, `channel`, `wassup_jid`, `wassup_kind`,
 | `look.history_count` | 100 | Messages loaded on first focus |
 | `look.read_on_focus` | on | Send read receipts when focusing a chat |
 | `look.icat_enabled` | on | `/icat` previews + click-to-open |
+| `look.create_buffers` | on | Create buffers for all known chats on login |
+| `look.hide_after_days` | 30 | Hide known-chat buffers idle longer than this (0 = never) |
 | `look.debug` | off | Log raw JSON in the server buffer |
 | `look.color_nick` | cyan | Other users' nick color |
 | `look.color_self` | green | Own nick color |

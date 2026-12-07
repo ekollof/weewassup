@@ -388,11 +388,14 @@ wassup_handle_chat(struct json_object *obj)
     int unread = (int)wassup_jll(obj, "unread", -1);
     long long last_ts = wassup_jll(obj, "last_ts", 0);
     struct t_wassup_chat *chat;
+    int create;
 
     if (!jid || !jid[0])
         return;
+    create = weechat_config_boolean(wassup_config.look_create_buffers) &&
+             (last_ts > 0 || unread > 0);
     chat = wassup_chat_ensure(wassup_account, jid, name,
-                              (kind && kind[0]) ? kind : "dm", 0);
+                              (kind && kind[0]) ? kind : "dm", create);
     if (!chat)
         return;
     /* A focused chat is read, even if a chat event races the receipt. */
@@ -1303,6 +1306,22 @@ wassup_config_init(void)
         "Preview images and video first frames via /icat (weechat-icat); "
         "click a preview or [file] line to open it with xdg-open",
         NULL, 0, 0, "on", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_create_buffers = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "create_buffers", "boolean",
+        "Create a WeeChat buffer for every known chat on login "
+        "(history still loads only when focused)",
+        NULL, 0, 0, "on", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_hide_after_days = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "hide_after_days", "integer",
+        "Hide known-chat buffers with no activity for this many days "
+        "(0 = never hide); a new message or /cwassup open unhides",
+        NULL, 0, 3650, "30", NULL, 0,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 
     wassup_config.look_color_nick = weechat_config_new_option(

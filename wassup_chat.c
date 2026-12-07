@@ -11,6 +11,7 @@
 #include "wassup_preview.h"
 
 static struct t_gui_buffer *wassup_chat_buffer_create(struct t_wassup_chat *chat);
+static void wassup_chat_apply_visibility(struct t_wassup_chat *chat);
 static int wassup_chat_input_cb(const void *pointer, void *data,
                                 struct t_gui_buffer *buffer,
                                 const char *input);
@@ -240,6 +241,7 @@ wassup_chat_buffer_create(struct t_wassup_chat *chat)
     weechat_buffer_set(buffer, "nicklist", "0");
 
     chat->buffer = buffer;
+    wassup_chat_apply_visibility(chat);
     return buffer;
 }
 
@@ -273,6 +275,7 @@ wassup_chat_update(struct t_wassup_account *account, const char *jid,
     if (last_ts > chat->last_ts)
         chat->last_ts = last_ts;
     wassup_chat_set_title(chat);
+    wassup_chat_apply_visibility(chat);
 }
 
 void
@@ -403,6 +406,8 @@ wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
         wassup_chat_buffer_create(chat);
     if (!chat->buffer)
         return;
+    if (!history)
+        weechat_buffer_set(chat->buffer, "hidden", "0");
 
     snprintf(nick, sizeof(nick), "%s",
              from_me ? "me" : ((sender_name && sender_name[0])
@@ -561,6 +566,34 @@ wassup_chat_print_history(struct t_wassup_chat *chat,
                                  count == 1 ? "" : "s");
     if (chat->buffer && weechat_current_buffer() == chat->buffer)
         wassup_chat_send_read(chat);
+}
+
+static int
+wassup_chat_is_stale(struct t_wassup_chat *chat)
+{
+    int days;
+
+    if (!chat)
+        return 0;
+    days = weechat_config_integer(wassup_config.look_hide_after_days);
+    if (days <= 0 || chat->last_ts <= 0)
+        return 0;
+    return chat->last_ts <
+           (long long)time(NULL) - (long long)days * 86400;
+}
+
+static void
+wassup_chat_apply_visibility(struct t_wassup_chat *chat)
+{
+    int hidden;
+
+    if (!chat || !chat->buffer)
+        return;
+    hidden = wassup_chat_is_stale(chat);
+    /* Never hide the buffer the user is looking at. */
+    if (weechat_current_buffer() == chat->buffer)
+        hidden = 0;
+    weechat_buffer_set(chat->buffer, "hidden", hidden ? "1" : "0");
 }
 
 static int
