@@ -86,6 +86,16 @@ type eventSync struct {
 	Messages int    `json:"messages"`
 }
 
+type senderName struct {
+	JID  string `json:"jid"`
+	Name string `json:"name"`
+}
+
+type eventSenderNames struct {
+	Event string       `json:"event"`
+	Names []senderName `json:"names"`
+}
+
 type wsClient struct {
 	app  *App
 	conn net.Conn

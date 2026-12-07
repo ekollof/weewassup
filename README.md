@@ -137,7 +137,9 @@ chats. Set `hide_after_days` to `0` to keep everything visible, or
 
 LID chats are resolved through whatsmeow's LID↔phone map and the contact
 store, so `123456789012345@lid` shows as `Example Name`. Unmapped LIDs keep the LID
-until WhatsApp sends a mapping; `/cwassup names` retries the lookup.
+until WhatsApp sends a mapping; `/cwassup names` retries the lookup. LID
+message prefixes are rewritten in place when a mapping is found, so existing
+buffers do not need a history reload.
 
 ## Configuration (`weewassup.conf`)
 

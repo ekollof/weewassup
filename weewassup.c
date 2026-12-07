@@ -613,6 +613,25 @@ wassup_handle_event(struct json_object *obj, const char *event)
                       messages == 1 ? "" : "s", chats,
                       chats == 1 ? "" : "s");
     }
+    else if (strcmp(event, "sender_names") == 0)
+    {
+        struct json_object *names = NULL;
+
+        if (json_object_object_get_ex(obj, "names", &names) &&
+            json_object_is_type(names, json_type_array))
+        {
+            size_t i, size = json_object_array_length(names);
+            for (i = 0; i < size; i++)
+            {
+                struct json_object *entry = json_object_array_get_idx(names, i);
+                const char *jid = wassup_jstr(entry, "jid");
+                const char *name = wassup_jstr(entry, "name");
+
+                if (jid && name)
+                    wassup_chat_rename_sender(jid, name);
+            }
+        }
+    }
     else if (strcmp(event, "error") == 0)
     {
         wassup_error("%s", wassup_jstr(obj, "message"));
@@ -782,6 +801,9 @@ wassup_spawn_retry_cb(const void *pointer, void *data, int remaining_calls)
         request = wassup_request_new(wassup_account, "chats");
         if (request)
             wassup_request_send(wassup_account, request);
+        request = wassup_request_new(wassup_account, "sender_names");
+        if (request)
+            wassup_request_send(wassup_account, request);
         return WEECHAT_RC_OK;
     }
 
@@ -826,6 +848,9 @@ wassup_daemon_connect(int login)
                 wassup_request_send(wassup_account, request);
         }
         request = wassup_request_new(wassup_account, "chats");
+        if (request)
+            wassup_request_send(wassup_account, request);
+        request = wassup_request_new(wassup_account, "sender_names");
         if (request)
             wassup_request_send(wassup_account, request);
         return;

@@ -461,8 +461,7 @@ wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
 
 void
 wassup_chat_print_media(struct t_wassup_chat *chat, const char *path,
-                        const char *mime, const char *name, long long size)
-{
+                        const char *mime, const char *name, long long size){
     const char *base;
     char size_text[32];
     char *tag;
@@ -506,10 +505,127 @@ wassup_chat_print_media(struct t_wassup_chat *chat, const char *path,
     wassup_preview_local_file(chat->buffer, path, mime);
 }
 
+static char *
+wassup_replace_all(const char *src, const char *from, const char *to)
+{
+    size_t from_len = strlen(from);
+    size_t to_len = strlen(to);
+    size_t count = 0;
+    const char *p = src;
+    size_t out_len;
+    char *out, *q;
+
+    if (from_len == 0)
+        return NULL;
+    while ((p = strstr(p, from)) != NULL)
+    {
+        count++;
+        p += from_len;
+    }
+    if (count == 0)
+        return NULL;
+    if (to_len >= from_len)
+        out_len = strlen(src) + count * (to_len - from_len) + 1;
+    else
+        out_len = strlen(src) - count * (from_len - to_len) + 1;
+    out = malloc(out_len);
+    if (!out)
+        return NULL;
+    q = out;
+    p = src;
+    for (;;)
+    {
+        const char *hit = strstr(p, from);
+        size_t chunk;
+        if (!hit)
+        {
+            snprintf(q, out_len - (size_t)(q - out), "%s", p);
+            break;
+        }
+        chunk = (size_t)(hit - p);
+        memcpy(q, p, chunk);
+        q += chunk;
+        memcpy(q, to, to_len);
+        q += to_len;
+        p = hit + from_len;
+    }
+    return out;
+}
+
+/* Rewrite existing message prefixes when a LID sender gets a real name. */
+void
+wassup_chat_rename_sender(const char *jid, const char *name)
+{
+    char from[128];
+    char clean[128];
+    const char *at;
+    struct t_wassup_chat *chat;
+    struct t_hdata *hbuf, *hlines, *hline, *hdata;
+    struct t_hashtable *update;
+
+    if (!wassup_account || !jid || !jid[0] || !name || !name[0])
+        return;
+    at = strchr(jid, '@');
+    if (!at || (size_t)(at - jid) >= sizeof(from))
+        return;
+    memcpy(from, jid, (size_t)(at - jid));
+    from[at - jid] = '\0';
+    if (!from[0] || strcmp(from, name) == 0)
+        return;
+
+    snprintf(clean, sizeof(clean), "%s", name);
+    wassup_sanitize_nick(clean);
+    if (!clean[0])
+        return;
+
+    hbuf = weechat_hdata_get("buffer");
+    hlines = weechat_hdata_get("lines");
+    hline = weechat_hdata_get("line");
+    hdata = weechat_hdata_get("line_data");
+    if (!hbuf || !hlines || !hline || !hdata)
+        return;
+
+    update = weechat_hashtable_new(8, WEECHAT_HASHTABLE_STRING,
+                                   WEECHAT_HASHTABLE_STRING, NULL, NULL);
+    if (!update)
+        return;
+
+    for (chat = wassup_account->chats; chat; chat = chat->next_chat)
+    {
+        void *own_lines, *line;
+
+        if (!chat->buffer)
+            continue;
+        own_lines = weechat_hdata_pointer(hbuf, chat->buffer, "own_lines");
+        if (!own_lines)
+            continue;
+        line = weechat_hdata_pointer(hlines, own_lines, "last_line");
+        while (line)
+        {
+            void *line_data = weechat_hdata_pointer(hline, line, "data");
+            const char *prefix =
+                line_data ? weechat_hdata_string(hdata, line_data, "prefix")
+                          : NULL;
+
+            if (prefix && strstr(prefix, from))
+            {
+                char *replaced = wassup_replace_all(prefix, from, clean);
+                if (replaced)
+                {
+                    weechat_hashtable_set(update, "prefix", replaced);
+                    weechat_hdata_update(hdata, line_data, update);
+                    free(replaced);
+                }
+            }
+            line = weechat_hdata_pointer(hline, line, "prev_line");
+        }
+    }
+    weechat_hashtable_free(update);
+}
+
 void
 wassup_chat_print_history(struct t_wassup_chat *chat,
-                          struct json_object *messages)
-{
+                          struct json_object *messages){
     int count = 0;
     size_t i;
     size_t size;

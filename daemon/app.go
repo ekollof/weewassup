@@ -268,6 +268,8 @@ func (a *App) handle(c *wsClient, req request) {
 		resp.Version = version
 	case "names":
 		resp.Updated = a.refreshChatNames()
+	case "sender_names":
+		a.refreshSenderNames()
 	case "ping":
 	case "quit":
 		c.writeJSON(resp)
@@ -334,7 +336,39 @@ func (a *App) refreshChatNames() int {
 		updated++
 		a.hub.broadcast(eventChat{Event: "chat", Chat: c})
 	}
+	a.refreshSenderNames()
 	return updated
+}
+
+// refreshSenderNames resolves LID senders to their phone/contact names and
+// rewrites stored message prefixes. Existing WeeChat lines are patched by the
+// plugin from the sender_names event.
+func (a *App) refreshSenderNames() {
+	if a.cli == nil || a.mock {
+		return
+	}
+	senders, err := a.store.LIDSenders()
+	if err != nil {
+		return
+	}
+	var names []senderName
+	for _, sender := range senders {
+		jid, err := parseJID(sender)
+		if err != nil || jid.Server != types.HiddenUserServer {
+			continue
+		}
+		name := a.displayName(jid, "")
+		if name == "" || name == jid.User {
+			continue
+		}
+		if err := a.store.SetSenderName(sender, name); err != nil {
+			log.Printf("set sender name %s: %v", sender, err)
+		}
+		names = append(names, senderName{JID: sender, Name: name})
+	}
+	if len(names) > 0 {
+		a.hub.broadcast(eventSenderNames{Event: "sender_names", Names: names})
+	}
 }
 
 func (a *App) chatName(jid, fallback string) string {

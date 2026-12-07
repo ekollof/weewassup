@@ -318,6 +318,38 @@ func (s *Store) Messages(chat string, limit int, before int64) ([]Message, error
 	return out, nil
 }
 
+// SetSenderName rewrites stored display names for a sender.
+func (s *Store) SetSenderName(sender, name string) error {
+	if sender == "" || name == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`
+UPDATE messages SET sender_name = ?
+WHERE sender = ? AND (sender_name = '' OR sender_name = substr(sender, 1, instr(sender, '@') - 1))`,
+		name, sender)
+	return err
+}
+
+// LIDSenders lists distinct LID senders in stored messages.
+func (s *Store) LIDSenders() ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT sender FROM messages WHERE sender LIKE '%@lid'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var sender string
+		if err := rows.Scan(&sender); err != nil {
+			return nil, err
+		}
+		out = append(out, sender)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) Stats() (chats int, messages int) {
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM chats`).Scan(&chats)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&messages)
