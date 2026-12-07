@@ -107,6 +107,7 @@ void wassup_chat_print_media(struct t_wassup_chat *chat, const char *path,
                              const char *mime, const char *name, long long size);
 void wassup_chat_rename_sender(const char *jid, const char *name);
 void wassup_utf8_trim(char *s);
+void wassup_utf8_fix(char *s);
 void wassup_chat_request_history(struct t_wassup_chat *chat, int limit);
 void wassup_chat_send_read(struct t_wassup_chat *chat);
 void wassup_chat_hook_switch(void);

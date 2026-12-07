@@ -86,6 +86,7 @@ wassup_sanitize_ident(char *s, size_t size)
         s[i] = '_';
     }
     s[i] = '\0';
+    wassup_utf8_fix(s);
     if (!s[0])
         snprintf(s, size, "chat");
 }
@@ -100,6 +101,74 @@ wassup_sanitize_nick(char *s)
         if (*s == '\t' || *s == '\n' || *s == '\r' || (unsigned char)*s < 32)
             *s = ' ';
     }
+    wassup_utf8_fix(s);
+}
+
+static int
+wassup_utf8_seq_len(const unsigned char *p)
+{
+    unsigned char c = p[0];
+
+    if (c < 0x80)
+        return 1;
+    if (c >= 0xC2 && c <= 0xDF)
+        return (p[1] && (p[1] & 0xC0) == 0x80) ? 2 : 0;
+    if (c == 0xE0)
+        return (p[1] >= 0xA0 && p[1] <= 0xBF && p[2] &&
+                (p[2] & 0xC0) == 0x80)
+                   ? 3 : 0;
+    if ((c >= 0xE1 && c <= 0xEC) || (c >= 0xEE && c <= 0xEF))
+        return (p[1] && (p[1] & 0xC0) == 0x80 && p[2] &&
+                (p[2] & 0xC0) == 0x80)
+                   ? 3 : 0;
+    if (c == 0xED)
+        return (p[1] >= 0x80 && p[1] <= 0x9F && p[2] &&
+                (p[2] & 0xC0) == 0x80)
+                   ? 3 : 0;
+    if (c == 0xF0)
+        return (p[1] >= 0x90 && p[1] <= 0xBF && p[2] && p[3] &&
+                (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80)
+                   ? 4 : 0;
+    if (c >= 0xF1 && c <= 0xF3)
+        return (p[1] && (p[1] & 0xC0) == 0x80 && p[2] &&
+                (p[2] & 0xC0) == 0x80 && p[3] &&
+                (p[3] & 0xC0) == 0x80)
+                   ? 4 : 0;
+    if (c == 0xF4)
+        return (p[1] >= 0x80 && p[1] <= 0x8F && p[2] && p[3] &&
+                (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80)
+                   ? 4 : 0;
+    return 0;
+}
+
+/* Replace invalid UTF-8 bytes with '?' in place. Remote WhatsApp strings are
+ * supposed to be UTF-8, but never hand a malformed byte string to WeeChat. */
+void
+wassup_utf8_fix(char *s)
+{
+    unsigned char *src, *dst;
+
+    if (!s)
+        return;
+    src = (unsigned char *)s;
+    dst = src;
+    while (*src)
+    {
+        int len = wassup_utf8_seq_len(src);
+        if (len > 0)
+        {
+            if (dst != src)
+                memmove(dst, src, (size_t)len);
+            dst += len;
+            src += len;
+        }
+        else
+        {
+            *dst++ = '?';
+            src++;
+        }
+    }
+    *dst = '\0';
 }
 
 /* Drop an incomplete multi-byte UTF-8 sequence at the end of a string.
@@ -204,6 +273,7 @@ wassup_chat_ensure(struct t_wassup_account *account, const char *jid,
         char *copy = strdup(name);
         if (copy)
         {
+            wassup_utf8_fix(copy);
             free(chat->name);
             chat->name = copy;
         }
@@ -300,6 +370,7 @@ wassup_chat_set_title(struct t_wassup_chat *chat)
                  wassup_chat_display_name(chat), chat->unread);
     else
         snprintf(title, sizeof(title), "%s", wassup_chat_display_name(chat));
+    wassup_utf8_trim(title);
     weechat_buffer_set(chat->buffer, "title", title);
 }
 
@@ -428,6 +499,7 @@ wassup_clean_text(const char *text)
             out[i] = text[i];
     }
     out[len] = '\0';
+    wassup_utf8_fix(out);
     return out;
 }
 
@@ -507,6 +579,7 @@ void
 wassup_chat_print_media(struct t_wassup_chat *chat, const char *path,
                         const char *mime, const char *name, long long size){
     const char *base;
+    char base_buf[512];
     char size_text[32];
     char *tag;
     char *tags;
@@ -523,6 +596,10 @@ wassup_chat_print_media(struct t_wassup_chat *chat, const char *path,
         base = strrchr(path, '/');
         base = base ? base + 1 : path;
     }
+    snprintf(base_buf, sizeof(base_buf), "%s", base);
+    wassup_utf8_fix(base_buf);
+    wassup_utf8_trim(base_buf);
+    base = base_buf;
     if (size >= 1024 * 1024)
         snprintf(size_text, sizeof(size_text), "%.1f MiB",
                  (double)size / (1024.0 * 1024.0));

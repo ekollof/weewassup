@@ -40,7 +40,10 @@ daemon/         whatsmeow client, SQLite session + local history, media, protoco
 - Never log session keys, QR refs or phone numbers at info level.
 - Socket must stay `0600`; reject/ignore other users' connections.
 - Remote text is untrusted: `wassup_clean_text()` strips control bytes
-  (including WeeChat color `\x19`) and newlines before printing.
+  (including WeeChat color `\x19`), repairs invalid UTF-8 and newlines before
+  printing.
+- Never truncate UTF-8 by byte count without `wassup_utf8_trim()`; use
+  `wassup_utf8_fix()` on remote names before handing them to WeeChat.
 - Do not create buffers for every historical chat on connect unless
   `look.create_buffers` is on; history must still load only on focus.
 - Chats with no messages are not given buffers. Buffers idle longer than

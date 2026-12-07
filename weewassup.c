@@ -180,6 +180,7 @@ wassup_printf(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(message, sizeof(message), fmt, ap);
     va_end(ap);
+    wassup_utf8_fix(message);
     wassup_utf8_trim(message);
     weechat_printf(wassup_account ? wassup_account->server_buffer : NULL,
                    "%s", message);
@@ -194,6 +195,7 @@ wassup_error(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(message, sizeof(message), fmt, ap);
     va_end(ap);
+    wassup_utf8_fix(message);
     wassup_utf8_trim(message);
     weechat_printf(wassup_account ? wassup_account->server_buffer : NULL,
                    "%sweewassup: %s", weechat_prefix("error"), message);
@@ -245,6 +247,7 @@ wassup_debug_line(const char *direction, const char *line)
     if (!weechat_config_boolean(wassup_config.look_debug) || !line)
         return;
     snprintf(trimmed, sizeof(trimmed), "%s", line);
+    wassup_utf8_fix(trimmed);
     wassup_utf8_trim(trimmed);
     wassup_printf("%s[%s] %s", weechat_color("darkgray"), direction, trimmed);
 }
@@ -315,17 +318,27 @@ wassup_print_chat_list(struct json_object *chats)
         const char *name = wassup_jstr(c, "name");
         const char *kind = wassup_jstr(c, "kind");
         int unread = (int)wassup_jll(c, "unread", 0);
+        char name_buf[256];
+        char jid_buf[256];
+
+        snprintf(name_buf, sizeof(name_buf), "%s",
+                 (name && name[0]) ? name : ((jid && jid[0]) ? jid : "?"));
+        snprintf(jid_buf, sizeof(jid_buf), "%s", jid ? jid : "");
+        wassup_utf8_fix(name_buf);
+        wassup_utf8_fix(jid_buf);
+        wassup_utf8_trim(name_buf);
+        wassup_utf8_trim(jid_buf);
 
         wassup_printf("  %s%-28s%s %s%s%s%s",
                       weechat_color("white"),
-                      (name && name[0]) ? name : jid,
+                      name_buf,
                       weechat_color("reset"),
                       (kind && strcmp(kind, "group") == 0) ? "group" : "dm ",
                       unread > 0 ? "  " : "",
                       unread > 0 ? "[unread]" : "",
                       "");
-        if (jid && name && name[0])
-            wassup_printf("      %s%s%s", weechat_color("darkgray"), jid,
+        if (jid_buf[0] && name_buf[0] && strcmp(name_buf, jid_buf) != 0)
+            wassup_printf("      %s%s%s", weechat_color("darkgray"), jid_buf,
                           weechat_color("reset"));
     }
     if (size > 40)
@@ -408,11 +421,10 @@ wassup_handle_chat(struct json_object *obj)
     if (chat->buffer)
     {
         char short_name[64];
+        const char *display = (chat->name && chat->name[0]) ? chat->name : jid;
 
-        weechat_buffer_set(chat->buffer, "localvar_set_channel",
-                           (name && name[0]) ? name : jid);
-        snprintf(short_name, sizeof(short_name), "%s",
-                 (name && name[0]) ? name : jid);
+        weechat_buffer_set(chat->buffer, "localvar_set_channel", display);
+        snprintf(short_name, sizeof(short_name), "%s", display);
         if (strlen(short_name) > 32)
             short_name[32] = '\0';
         wassup_utf8_trim(short_name);
