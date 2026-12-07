@@ -48,6 +48,10 @@ struct t_wassup_chat
     int unread;
     int history_loaded;
     int history_pending;
+    struct t_hook *history_timer;
+    struct json_object *history_messages;
+    size_t history_index;
+    int history_printed;
     int needs_sync;
     int resync_sent;
     struct t_wassup_chat *next_chat;

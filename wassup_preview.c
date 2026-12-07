@@ -481,7 +481,7 @@ wassup_video_thumb_done(const void *pointer, void *data, const char *command,
     (void)out;
     (void)err;
 
-    if (!job)
+    if (!job || return_code == WEECHAT_HOOK_PROCESS_RUNNING)
         return WEECHAT_RC_OK;
 
     job->hook = NULL;
@@ -559,6 +559,24 @@ wassup_video_thumb_start(struct t_gui_buffer *buffer, const char *video,
     }
     job->next = wassup_video_jobs;
     wassup_video_jobs = job;
+}
+
+int
+wassup_preview_pending(struct t_gui_buffer *buffer)
+{
+    const char *name = weechat_buffer_get_string(buffer, "full_name");
+    struct t_preview_job *preview;
+    struct t_video_job *video;
+
+    if (!name)
+        return 0;
+    for (preview = wassup_preview_head; preview; preview = preview->next)
+        if (strcmp(preview->buffer_name, name) == 0)
+            return 1;
+    for (video = wassup_video_jobs; video; video = video->next)
+        if (strcmp(video->buffer_name, name) == 0)
+            return 1;
+    return 0;
 }
 
 void

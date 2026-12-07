@@ -400,20 +400,22 @@ wassup_chat_resync(struct t_wassup_chat *chat, int count)
     if (!chat || !chat->account || !chat->account->state ||
         strcmp(chat->account->state, "connected") != 0)
         return -1;
-    if (!wassup_ipc_is_connected())
+    if (!wassup_ipc_is_connected() || chat->account->resync_jid)
         return -1;
     if (count <= 0 || count > 200)
         count = 50;
 
-    free(chat->account->resync_jid);
-    chat->account->resync_jid = strdup(chat->jid);
-    if (!chat->account->resync_jid)
-        return -1;
-    chat->resync_sent = 1;
-
     request = wassup_request_new(chat->account, "resync");
     if (!request)
         return -1;
+    chat->account->resync_jid = strdup(chat->jid);
+    if (!chat->account->resync_jid)
+    {
+        json_object_put(request);
+        return -1;
+    }
+    chat->resync_sent = 1;
+
     json_object_object_add(request, "chat", json_object_new_string(chat->jid));
     json_object_object_add(request, "limit", json_object_new_int(count));
     if (wassup_request_send(chat->account, request) != 0)
@@ -779,29 +781,33 @@ wassup_chat_rename_sender(const char *jid, const char *name)
     weechat_hashtable_free(update);
 }
 
-void
-wassup_chat_print_history(struct t_wassup_chat *chat,
-                          struct json_object *messages){
-    int count = 0;
-    size_t i;
-    size_t size;
+static void
+wassup_chat_stop_history(struct t_wassup_chat *chat)
+{
+    if (chat->history_timer)
+        weechat_unhook(chat->history_timer);
+    chat->history_timer = NULL;
+    if (chat->history_messages)
+        json_object_put(chat->history_messages);
+    chat->history_messages = NULL;
+}
 
-    if (!chat)
-        return;
-    chat->history_pending = 0;
-    chat->history_loaded = 1;
-    if (!messages || !json_object_is_type(messages, json_type_array))
+static int
+wassup_chat_history_tick(const void *pointer, void *data, int remaining_calls)
+{
+    struct t_wassup_chat *chat = (struct t_wassup_chat *)pointer;
+    struct json_object *messages = chat->history_messages;
+    size_t size = json_object_array_length(messages);
+    int count;
+
+    (void)data;
+    (void)remaining_calls;
+    if (chat->history_timer && wassup_preview_pending(chat->buffer))
+        return WEECHAT_RC_OK;
+    while (chat->history_index < size)
     {
-        if (chat->buffer)
-            weechat_printf(chat->buffer, "%sno local history for %s",
-                           weechat_prefix("network"),
-                           wassup_chat_display_name(chat));
-        return;
-    }
-    size = json_object_array_length(messages);
-    for (i = 0; i < size; i++)
-    {
-        struct json_object *m = json_object_array_get_idx(messages, i);
+        struct json_object *m = json_object_array_get_idx(messages,
+                                                         chat->history_index++);
         const char *text = wassup_jstr(m, "text");
         const char *sender_name = wassup_jstr(m, "sender_name");
         const char *id = wassup_jstr(m, "id");
@@ -819,7 +825,7 @@ wassup_chat_print_history(struct t_wassup_chat *chat,
         if (media_path && media_path[0])
             wassup_chat_print_media(chat, media_path, media_mime, media_name,
                                     media_size);
-        if (!from_me && id)
+        if (!from_me && id && ts >= chat->last_in_ts)
         {
             free(chat->last_in_id);
             chat->last_in_id = strdup(id);
@@ -828,8 +834,18 @@ wassup_chat_print_history(struct t_wassup_chat *chat,
             chat->last_in_ts = ts;
             chat->history_loaded = 1;
         }
-        count++;
+        chat->history_printed++;
+        if (media_path && media_path[0] && wassup_preview_pending(chat->buffer))
+        {
+            if (!chat->history_timer)
+                chat->history_timer = weechat_hook_timer(
+                    50, 0, 0, &wassup_chat_history_tick, chat, NULL);
+            if (chat->history_timer)
+                return WEECHAT_RC_OK;
+        }
     }
+    count = chat->history_printed;
+    wassup_chat_stop_history(chat);
     if (chat->buffer)
         weechat_printf_date_tags(chat->buffer, 0,
                                  "no_highlight,no_notify,logger_backlog",
@@ -838,6 +854,31 @@ wassup_chat_print_history(struct t_wassup_chat *chat,
                                  count == 1 ? "" : "s");
     if (chat->buffer && weechat_current_buffer() == chat->buffer)
         wassup_chat_send_read(chat);
+    return WEECHAT_RC_OK;
+}
+
+void
+wassup_chat_print_history(struct t_wassup_chat *chat,
+                          struct json_object *messages)
+{
+    if (!chat)
+        return;
+    wassup_chat_stop_history(chat);
+    chat->history_pending = 0;
+    chat->history_loaded = 1;
+    if (!chat->buffer)
+        return;
+    if (!messages || !json_object_is_type(messages, json_type_array))
+    {
+        weechat_printf(chat->buffer, "%sno local history for %s",
+                       weechat_prefix("network"),
+                       wassup_chat_display_name(chat));
+        return;
+    }
+    chat->history_messages = json_object_get(messages);
+    chat->history_index = 0;
+    chat->history_printed = 0;
+    wassup_chat_history_tick(chat, NULL, 0);
 }
 
 static int
@@ -872,9 +913,9 @@ static int
 wassup_chat_input_cb(const void *pointer, void *data,
                      struct t_gui_buffer *buffer, const char *input)
 {
-    struct t_wassup_chat *chat = (struct t_wassup_chat *)data;
+    struct t_wassup_chat *chat = (struct t_wassup_chat *)pointer;
 
-    (void)pointer;
+    (void)data;
     (void)buffer;
     if (chat && input && input[0])
         wassup_chat_send_text(chat, input);
@@ -885,12 +926,17 @@ static int
 wassup_chat_close_cb(const void *pointer, void *data,
                      struct t_gui_buffer *buffer)
 {
-    struct t_wassup_chat *chat = (struct t_wassup_chat *)data;
+    struct t_wassup_chat *chat = (struct t_wassup_chat *)pointer;
 
-    (void)pointer;
+    (void)data;
     (void)buffer;
     if (chat)
+    {
+        if (chat->history_messages)
+            chat->history_loaded = 0;
+        wassup_chat_stop_history(chat);
         chat->buffer = NULL;
+    }
     return WEECHAT_RC_OK;
 }
 

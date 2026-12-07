@@ -29,6 +29,8 @@ struct t_wassup_config wassup_config;
 struct t_wassup_account *wassup_account = NULL;
 
 static int wassup_chats_print_pending = 0;
+static struct json_object *wassup_pending_messages;
+static struct t_hook *wassup_message_timer;
 
 static void wassup_config_init(void);
 static void wassup_config_free(void);
@@ -395,6 +397,69 @@ wassup_handle_message(struct json_object *obj)
         wassup_chat_send_read(chat);
 }
 
+static int
+wassup_message_waiting_for_preview(struct json_object *obj)
+{
+    struct t_wassup_chat *chat =
+        wassup_chat_search(wassup_account, wassup_jstr(obj, "chat"));
+
+    return chat && chat->buffer && wassup_preview_pending(chat->buffer);
+}
+
+static int
+wassup_message_timer_cb(const void *pointer, void *data, int remaining_calls)
+{
+    size_t i = 0;
+
+    (void)pointer;
+    (void)data;
+    (void)remaining_calls;
+    while (i < json_object_array_length(wassup_pending_messages))
+    {
+        struct json_object *obj =
+            json_object_array_get_idx(wassup_pending_messages, i);
+
+        if (wassup_message_waiting_for_preview(obj))
+        {
+            i++;
+            continue;
+        }
+        wassup_handle_message(obj);
+        json_object_array_del_idx(wassup_pending_messages, i, 1);
+    }
+    if (json_object_array_length(wassup_pending_messages) == 0)
+    {
+        weechat_unhook(wassup_message_timer);
+        wassup_message_timer = NULL;
+        json_object_put(wassup_pending_messages);
+        wassup_pending_messages = NULL;
+    }
+    return WEECHAT_RC_OK;
+}
+
+static void
+wassup_dispatch_message(struct json_object *obj)
+{
+    if (!wassup_message_timer && !wassup_message_waiting_for_preview(obj))
+    {
+        wassup_handle_message(obj);
+        return;
+    }
+    if (!wassup_pending_messages)
+        wassup_pending_messages = json_object_new_array();
+    if (wassup_pending_messages && !wassup_message_timer)
+        wassup_message_timer = weechat_hook_timer(
+            50, 0, 0, &wassup_message_timer_cb, NULL, NULL);
+    if (wassup_message_timer)
+    {
+        json_object_get(obj);
+        if (json_object_array_add(wassup_pending_messages, obj) == 0)
+            return;
+        json_object_put(obj);
+    }
+    wassup_handle_message(obj);
+}
+
 static void
 wassup_handle_chat(struct json_object *obj)
 {
@@ -465,8 +530,27 @@ wassup_handle_response(struct json_object *obj)
 
     if (!ok)
     {
+        if (cmd && strcmp(cmd, "send") == 0)
+        {
+            const char *jid = wassup_jstr(obj, "chat");
+            struct t_wassup_chat *chat =
+                jid ? wassup_chat_search(wassup_account, jid) : NULL;
+
+            if (chat && chat->buffer)
+                weechat_printf(chat->buffer, "%sweewassup: send failed: %s",
+                               weechat_prefix("error"),
+                               (error && error[0]) ? error : "unknown error");
+        }
         wassup_error("%s failed: %s", cmd ? cmd : "request",
                      (error && error[0]) ? error : "unknown error");
+        if (cmd && strcmp(cmd, "history") == 0)
+        {
+            struct t_wassup_chat *chat =
+                wassup_chat_search(wassup_account, wassup_jstr(obj, "chat"));
+
+            if (chat)
+                chat->history_pending = 0;
+        }
         if (cmd && strcmp(cmd, "resync") == 0 && wassup_account)
         {
             struct t_wassup_chat *chat = wassup_account->resync_jid
@@ -642,7 +726,7 @@ wassup_handle_event(struct json_object *obj, const char *event)
     }
     else if (strcmp(event, "message") == 0)
     {
-        wassup_handle_message(obj);
+        wassup_dispatch_message(obj);
     }
     else if (strcmp(event, "media") == 0)
     {
@@ -728,11 +812,27 @@ wassup_handle_line(const char *line)
     return 0;
 }
 
+static void
+wassup_daemon_clear_pending(void)
+{
+    struct t_wassup_chat *chat;
+
+    if (!wassup_account)
+        return;
+    wassup_set_string(&wassup_account->state, "disconnected");
+    free(wassup_account->resync_jid);
+    wassup_account->resync_jid = NULL;
+    for (chat = wassup_account->chats; chat; chat = chat->next_chat)
+    {
+        chat->history_pending = 0;
+        chat->resync_sent = 0;
+    }
+}
+
 void
 wassup_daemon_disconnect_notice(void)
 {
-    if (wassup_account)
-        wassup_set_string(&wassup_account->state, "disconnected");
+    wassup_daemon_clear_pending();
     wassup_error("connection to weewassupd lost (daemon may have exited)");
 }
 
@@ -1214,6 +1314,11 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_error("not connected to weewassupd (run /cwassup connect)");
             return WEECHAT_RC_OK;
         }
+        if (wassup_account->resync_jid)
+        {
+            wassup_error("history resync already in progress");
+            return WEECHAT_RC_OK;
+        }
         count = (argc >= 3) ? atoi(argv[2]) : 50;
         if (count <= 0 || count > 200)
             count = 50;
@@ -1290,6 +1395,7 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         if (request && wassup_request_send(wassup_account, request) == 0)
         {
             wassup_ipc_close();
+            wassup_daemon_clear_pending();
             wassup_printf("%sstopped weewassupd", weechat_prefix("network"));
         }
     }
@@ -1554,6 +1660,10 @@ weechat_plugin_end(struct t_weechat_plugin *plugin)
 {
     (void)plugin;
 
+    if (wassup_message_timer)
+        weechat_unhook(wassup_message_timer);
+    if (wassup_pending_messages)
+        json_object_put(wassup_pending_messages);
     wassup_preview_shutdown();
     if (wassup_account)
     {

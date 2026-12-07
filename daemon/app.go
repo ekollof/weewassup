@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -37,12 +39,13 @@ type App struct {
 	cli       *whatsmeow.Client
 	cliMu     sync.Mutex // serializes connect / pair / logout
 
-	mu        sync.Mutex
-	state     string
-	me        string
-	qrCancel  context.CancelFunc
-	groupName map[string]string
-	groupBusy map[string]bool
+	mu              sync.Mutex
+	state           string
+	me              string
+	qrCancel        context.CancelFunc
+	groupName       map[string]string
+	groupInfoLoaded map[string]bool
+	groupBusy       map[string]bool
 
 	listener net.Listener
 	closed   chan struct{}
@@ -58,18 +61,19 @@ func NewApp(socketPath, stateDir string, mock bool) (*App, error) {
 		return nil, fmt.Errorf("open history store: %w", err)
 	}
 	a := &App{
-		socketPath:   socketPath,
-		stateDir:     stateDir,
-		mock:         mock,
-		hub:          newHub(),
-		store:        st,
-		dlSem:        make(chan struct{}, 2),
-		mediaEnabled: true,
-		state:        "idle",
-		groupName:    make(map[string]string),
-		groupBusy:    make(map[string]bool),
-		syncWait:     make(map[string]chan struct{}),
-		closed:       make(chan struct{}),
+		socketPath:      socketPath,
+		stateDir:        stateDir,
+		mock:            mock,
+		hub:             newHub(),
+		store:           st,
+		dlSem:           make(chan struct{}, 2),
+		mediaEnabled:    true,
+		state:           "idle",
+		groupName:       make(map[string]string),
+		groupInfoLoaded: make(map[string]bool),
+		groupBusy:       make(map[string]bool),
+		syncWait:        make(map[string]chan struct{}),
+		closed:          make(chan struct{}),
 	}
 	if mock {
 		a.state = "connected"
@@ -137,14 +141,28 @@ func (a *App) Serve() error {
 	if conn, err := net.DialTimeout("unix", a.socketPath, 300*time.Millisecond); err == nil {
 		conn.Close()
 		return fmt.Errorf("another weewassupd is already listening on %s", a.socketPath)
+	} else if !errors.Is(err, syscall.ECONNREFUSED) {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("check socket %s: %w", a.socketPath, err)
+		}
 	}
-	_ = os.Remove(a.socketPath)
+	if info, err := os.Lstat(a.socketPath); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return fmt.Errorf("socket path %s exists and is not a socket", a.socketPath)
+		}
+		if err := os.Remove(a.socketPath); err != nil {
+			return fmt.Errorf("remove stale socket %s: %w", a.socketPath, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect socket path %s: %w", a.socketPath, err)
+	}
 	ln, err := net.Listen("unix", a.socketPath)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
 	if err := os.Chmod(a.socketPath, 0o600); err != nil {
 		ln.Close()
+		_ = os.Remove(a.socketPath)
 		return fmt.Errorf("chmod socket: %w", err)
 	}
 	a.listener = ln
@@ -175,6 +193,7 @@ func (a *App) Shutdown() {
 		close(a.closed)
 		if a.listener != nil {
 			_ = a.listener.Close()
+			_ = os.Remove(a.socketPath)
 		}
 		a.hub.shutdown()
 		a.cancelQR()
@@ -189,7 +208,6 @@ func (a *App) Shutdown() {
 		if a.store != nil {
 			_ = a.store.Close()
 		}
-		_ = os.Remove(a.socketPath)
 	})
 }
 
@@ -263,8 +281,13 @@ func (a *App) handle(c *wsClient, req request) {
 		resp.Chats, err = a.store.ListChats(500)
 	case "history":
 		resp.Chat = req.Chat
+		if jid, parseErr := parseJID(req.Chat); parseErr == nil &&
+			jid.Server == types.GroupServer {
+			a.ensureGroup(req.Chat)
+		}
 		resp.Messages, err = a.history(req.Chat, req.Limit, req.Before)
 	case "send":
+		resp.Chat = req.Chat
 		err = a.Send(ctx, req.Chat, req.Text)
 	case "upload":
 		err = a.Upload(ctx, req.Chat, req.Path, req.Caption)
@@ -295,18 +318,10 @@ func (a *App) handle(c *wsClient, req request) {
 	c.writeJSON(resp)
 }
 
-// signalSync wakes a Resync waiter after history for that chat is ingested.
-func (a *App) signalSync(chat string) {
+func (a *App) resyncWaiter(chat string) chan struct{} {
 	a.syncMu.Lock()
-	ch := a.syncWait[chat]
-	delete(a.syncWait, chat)
-	a.syncMu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
+	defer a.syncMu.Unlock()
+	return a.syncWait[chat]
 }
 
 // Resync asks the primary phone for on-demand history around the newest
@@ -329,6 +344,10 @@ func (a *App) Resync(ctx context.Context, chat string, count int) error {
 	}
 	ch := make(chan struct{}, 1)
 	a.syncMu.Lock()
+	if a.syncWait[chat] != nil {
+		a.syncMu.Unlock()
+		return fmt.Errorf("history resync already in progress")
+	}
 	a.syncWait[chat] = ch
 	a.syncMu.Unlock()
 	defer func() {
@@ -598,25 +617,20 @@ func (a *App) rememberGroup(jid, name string) {
 	}
 }
 
-// ensureGroup resolves a group name once in the background. It never blocks
-// the event handler.
+// ensureGroup fetches participant metadata once in the background. It never
+// blocks the event handler.
 func (a *App) ensureGroup(jid string) {
 	if a.cli == nil {
 		return
 	}
-	a.mu.Lock()
-	if a.groupName[jid] != "" || a.groupBusy[jid] {
-		a.mu.Unlock()
+	if !a.beginGroupInfoFetch(jid) {
 		return
 	}
-	a.groupBusy[jid] = true
-	a.mu.Unlock()
 
 	go func() {
+		loaded := false
 		defer func() {
-			a.mu.Lock()
-			delete(a.groupBusy, jid)
-			a.mu.Unlock()
+			a.finishGroupInfoFetch(jid, loaded)
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -629,6 +643,33 @@ func (a *App) ensureGroup(jid string) {
 			log.Printf("group info %s: %v", jid, err)
 			return
 		}
+		loaded = true
 		a.rememberGroup(jid, info.Name)
+		// GetGroupInfo also populates whatsmeow's LID-to-phone mappings for
+		// participants. Revisit stored sender names now that those mappings
+		// are available.
+		a.refreshSenderNames()
 	}()
+}
+
+func (a *App) beginGroupInfoFetch(jid string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.groupInfoLoaded[jid] || a.groupBusy[jid] {
+		return false
+	}
+	a.groupBusy[jid] = true
+	return true
+}
+
+func (a *App) finishGroupInfoFetch(jid string, loaded bool) {
+	a.mu.Lock()
+	delete(a.groupBusy, jid)
+	if loaded {
+		if a.groupInfoLoaded == nil {
+			a.groupInfoLoaded = make(map[string]bool)
+		}
+		a.groupInfoLoaded[jid] = true
+	}
+	a.mu.Unlock()
 }

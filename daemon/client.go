@@ -10,6 +10,7 @@ import (
 	"github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -38,6 +39,17 @@ func supportedChat(jid types.JID) bool {
 	default:
 		return false
 	}
+}
+
+func parseRecipientJID(s string) (types.JID, error) {
+	jid, err := parseJID(s)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	if !supportedChat(jid) {
+		return types.EmptyJID, fmt.Errorf("unsupported chat %s", s)
+	}
+	return jid.ToNonAD(), nil
 }
 
 func kindFor(jid types.JID) string {
@@ -237,12 +249,9 @@ func (a *App) Send(ctx context.Context, chat, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("empty message")
 	}
-	jid, err := parseJID(chat)
+	jid, err := parseRecipientJID(chat)
 	if err != nil {
 		return err
-	}
-	if !supportedChat(jid) {
-		return fmt.Errorf("unsupported chat %s", chat)
 	}
 	if a.mock {
 		return a.mockSend(chat, text, jid)
@@ -410,12 +419,11 @@ func (a *App) onMessage(evt *events.Message) {
 			log.Printf("unread: %v", err)
 		}
 	}
-	a.hub.broadcast(eventMessage{Event: "message", Message: m})
+	if media == nil || info.IsFromMe || !a.queueDownload(m, media) {
+		a.hub.broadcast(eventMessage{Event: "message", Message: m})
+	}
 	if c, err := a.store.Chat(chat); err == nil {
 		a.hub.broadcast(eventChat{Event: "chat", Chat: c})
-	}
-	if media != nil && !info.IsFromMe {
-		a.queueDownload(chat, info.ID, media)
 	}
 }
 
@@ -430,8 +438,9 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			pushNames[p.GetID()] = p.GetPushname()
 		}
 	}
-	var convChats []string
+	var syncWaiters []chan struct{}
 	var batch []Message
+	var mediaDownloads []mediaDownloadJob
 	convs := evt.Data.GetConversations()
 	for _, conv := range convs {
 		id := conv.GetID()
@@ -443,7 +452,13 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			continue
 		}
 		chat := jid.String()
-		convChats = append(convChats, chat)
+		var waiter chan struct{}
+		if evt.Data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND {
+			waiter = a.resyncWaiter(chat)
+			if waiter != nil {
+				syncWaiters = append(syncWaiters, waiter)
+			}
+		}
 		name := conv.GetName()
 		if name == "" {
 			name = pushNames[chat]
@@ -492,10 +507,15 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			} else if senderName == "" {
 				senderName = pushNames[sender]
 			}
-			if senderName == "" && !key.GetFromMe() {
+			if senderName == "" && !key.GetFromMe() && !(isGroup && sender == chat) {
 				if sj, err := parseJID(sender); err == nil {
 					senderName = a.displayName(sj, "")
 				}
+			}
+			if waiter != nil && media != nil && key.GetID() != "" {
+				mediaDownloads = append(mediaDownloads, mediaDownloadJob{
+					chat: chat, id: key.GetID(), ref: media,
+				})
 			}
 			batch = append(batch, Message{
 				Chat:       chat,
@@ -526,8 +546,16 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 		log.Printf("history insert: %v", err)
 		return
 	}
-	for _, chat := range convChats {
-		a.signalSync(chat)
+	if len(syncWaiters) > 0 {
+		go func() {
+			a.downloadResyncMedia(mediaDownloads)
+			for _, waiter := range syncWaiters {
+				select {
+				case waiter <- struct{}{}:
+				default:
+				}
+			}
+		}()
 	}
 	a.hub.broadcast(eventSync{Event: "sync", Chats: len(convs), Messages: inserted})
 	chats, err := a.store.ListChats(500)

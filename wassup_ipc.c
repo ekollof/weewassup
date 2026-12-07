@@ -139,7 +139,7 @@ wassup_ipc_send_json(struct json_object *obj)
         if (n < 0 && errno == EINTR)
             continue;
         json_object_put(obj);
-        wassup_ipc_close_internal(0);
+        wassup_ipc_close_internal(1);
         return -1;
     }
     while (send(wassup_ipc_fd, &nl, 1, MSG_NOSIGNAL) < 0)
@@ -147,7 +147,7 @@ wassup_ipc_send_json(struct json_object *obj)
         if (errno == EINTR)
             continue;
         json_object_put(obj);
-        wassup_ipc_close_internal(0);
+        wassup_ipc_close_internal(1);
         return -1;
     }
 
@@ -178,8 +178,8 @@ wassup_ipc_append(const char *data, size_t len)
     return 0;
 }
 
-static void
-wassup_ipc_consume_lines(void)
+static int
+wassup_ipc_consume_lines(int fd)
 {
     size_t start = 0;
 
@@ -202,6 +202,8 @@ wassup_ipc_consume_lines(void)
         if (line[0])
             wassup_handle_line(line);
         free(line);
+        if (wassup_ipc_fd != fd)
+            return -1;
         start += line_len + 1;
     }
 
@@ -212,6 +214,7 @@ wassup_ipc_consume_lines(void)
         if (wassup_ipc_rx)
             wassup_ipc_rx[wassup_ipc_rx_len] = '\0';
     }
+    return 0;
 }
 
 static int
@@ -233,8 +236,8 @@ wassup_ipc_read_cb(const void *pointer, void *data, int fd)
                 wassup_ipc_close_internal(1);
                 return WEECHAT_RC_OK;
             }
-            if (wassup_ipc_rx_len > 0)
-                wassup_ipc_consume_lines();
+            if (wassup_ipc_rx_len > 0 && wassup_ipc_consume_lines(fd) != 0)
+                return WEECHAT_RC_OK;
             continue;
         }
         if (n == 0)

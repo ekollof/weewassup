@@ -204,6 +204,11 @@ Click a preview row or the `[file]` line to open the real file with
 clickable tag is the same `weeslack_file_<hex>` tag emitted by the patched
 `icat.py` used by `weeslack-c`.
 
+Media from ordinary history sync is not downloaded. `/cwassup resync` can
+download media from the selected chat's returned messages while the media keys
+are available; the keys are not stored in SQLite. WhatsApp does not expose
+arbitrary old history, so resync only covers messages it returns.
+
 Upload:
 
 ```text

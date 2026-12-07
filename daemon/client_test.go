@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -49,5 +50,18 @@ func TestQRLines(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(lines, ""), "█") {
 		t.Fatal("QR output contains no block characters")
+	}
+}
+
+func TestParseRecipientJIDRemovesDevice(t *testing.T) {
+	jid, err := parseRecipientJID("15551230001:4@s.whatsapp.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jid.Device != 0 || jid.RawAgent != 0 {
+		t.Fatalf("recipient JID retains device addressing: %+v", jid)
+	}
+	if jid.User != "15551230001" || jid.Server != types.DefaultUserServer {
+		t.Fatalf("recipient JID changed identity: %+v", jid)
 	}
 }

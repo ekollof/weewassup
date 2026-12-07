@@ -5,6 +5,7 @@
 
 void wassup_preview_init(void);
 void wassup_preview_shutdown(void);
+int wassup_preview_pending(struct t_gui_buffer *buffer);
 void wassup_preview_local_file(struct t_gui_buffer *buffer, const char *path,
                                const char *mime);
 

@@ -200,10 +200,17 @@ func (s *Store) InsertBatch(msgs []Message) (int, error) {
 			// On-demand history sync can repair a sender that an earlier
 			// blob lost (groups sometimes arrive with no participant).
 			_, err = tx.Exec(`
-UPDATE messages SET sender = ?, sender_name = ?
-WHERE chat = ? AND id = ?
-  AND (sender_name = '' OR sender = chat
-       OR sender_name = substr(sender, 1, instr(sender, '@') - 1))`,
+UPDATE messages
+SET sender = CASE WHEN is_group = 1 AND sender = chat THEN ?1 ELSE sender END,
+    sender_name = CASE WHEN ?2 <> '' THEN ?2
+                       WHEN sender = chat AND ?1 <> chat AND
+                            (sender_name = chat OR sender_name = substr(chat, 1, instr(chat, '@') - 1))
+                       THEN '' ELSE sender_name END
+WHERE chat = ?3 AND id = ?4 AND ?1 <> ''
+  AND ((is_group = 1 AND sender = chat AND ?1 <> chat)
+       OR (sender = ?1 AND ?2 <> '' AND (sender_name = ''
+           OR sender_name = substr(sender, 1, instr(sender, '@') - 1)
+           OR (sender_name <> '' AND sender_name NOT GLOB '*[^0-9]*'))))`,
 				m.Sender, m.SenderName, m.Chat, m.ID)
 			if err != nil {
 				tx.Rollback()
@@ -251,7 +258,7 @@ func (s *Store) ListChats(limit int) ([]Chat, error) {
 	}
 	rows, err := s.db.Query(`
 SELECT jid, name, kind, unread, last_ts,
-       EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
+       kind = 'group' AND EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender = chats.jid)
    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender <> chats.jid)
@@ -280,7 +287,7 @@ func (s *Store) Chat(jid string) (Chat, error) {
 	var needs int
 	err := s.db.QueryRow(`
 SELECT jid, name, kind, unread, last_ts,
-       EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
+       kind = 'group' AND EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender = chats.jid)
    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender <> chats.jid)
@@ -309,7 +316,12 @@ func (s *Store) Messages(chat string, limit int, before int64) ([]Message, error
 	if limit <= 0 || limit > 1000 {
 		limit = 50
 	}
-	q := `SELECT chat, id, sender, sender_name, ts, text, from_me, is_group,
+	q := `SELECT chat, id, sender,
+	             CASE WHEN is_group = 1 AND from_me = 0 AND sender = chat
+	                       AND (sender_name = chat OR
+	                            sender_name = substr(chat, 1, instr(chat, '@') - 1))
+	                  THEN '' ELSE sender_name END,
+	             ts, text, from_me, is_group,
 	             media_kind, media_path, media_mime, media_name, media_size
 	      FROM messages WHERE chat = ?`
 	args := []any{chat}

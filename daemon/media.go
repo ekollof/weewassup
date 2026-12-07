@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -32,6 +33,12 @@ type mediaRef struct {
 	Caption  string
 	Size     uint64
 	Download whatsmeow.DownloadableMessage
+}
+
+type mediaDownloadJob struct {
+	chat string
+	id   string
+	ref  *mediaRef
 }
 
 type eventMedia struct {
@@ -74,54 +81,106 @@ func mediaRefFromMessage(msg *waE2E.Message) *mediaRef {
 	return nil
 }
 
-func (a *App) queueDownload(chat, id string, ref *mediaRef) {
+func (a *App) queueDownload(message Message, ref *mediaRef) bool {
+	chat, id := message.Chat, message.ID
 	if !a.mediaEnabled {
-		return
+		return false
 	}
 	if ref == nil || ref.Download == nil {
-		return
+		return false
 	}
 	if ref.Size > maxMediaBytes {
 		log.Printf("media %s/%s skipped: %d bytes over cap", chat, id, ref.Size)
-		return
+		return false
 	}
 	select {
 	case a.dlSem <- struct{}{}:
 	default:
 		log.Printf("media %s/%s skipped: download queue full", chat, id)
-		return
+		return false
 	}
+	inline := ref.Kind == "image"
 	go func() {
 		defer func() { <-a.dlSem }()
-		a.downloadMedia(chat, id, ref)
+		timeout := 10 * time.Minute
+		if inline {
+			timeout = 15 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		media := a.downloadMedia(ctx, chat, id, ref)
+		if inline {
+			if media != nil {
+				message.MediaPath = media.Path
+				message.MediaSize = media.Size
+			}
+			a.hub.broadcast(eventMessage{Event: "message", Message: message})
+		} else if media != nil {
+			a.hub.broadcast(media)
+		}
 	}()
+	return inline
 }
 
-func (a *App) downloadMedia(chat, id string, ref *mediaRef) {
-	if a.cli == nil {
+func (a *App) downloadResyncMedia(jobs []mediaDownloadJob) {
+	if !a.mediaEnabled || len(jobs) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	var downloads sync.WaitGroup
+	defer func() {
+		downloads.Wait()
+		cancel()
+	}()
+	for _, job := range jobs {
+		if job.ref == nil || job.ref.Download == nil {
+			continue
+		}
+		if job.ref.Size > maxMediaBytes {
+			log.Printf("media %s/%s skipped: %d bytes over cap",
+				job.chat, job.id, job.ref.Size)
+			continue
+		}
+		select {
+		case a.dlSem <- struct{}{}:
+		case <-a.closed:
+			cancel()
+			return
+		case <-ctx.Done():
+			return
+		}
+		downloads.Add(1)
+		go func(job mediaDownloadJob) {
+			defer downloads.Done()
+			defer func() { <-a.dlSem }()
+			a.downloadMedia(ctx, job.chat, job.id, job.ref)
+		}(job)
+	}
+}
+
+func (a *App) downloadMedia(ctx context.Context, chat, id string, ref *mediaRef) *eventMedia {
+	if a.cli == nil {
+		return nil
+	}
 	data, err := a.cli.Download(ctx, ref.Download)
 	if err != nil {
 		log.Printf("media download %s/%s: %v", chat, id, err)
-		return
+		return nil
 	}
 	path, err := a.writeMedia(chat, id, ref, data)
 	if err != nil {
 		log.Printf("media write %s/%s: %v", chat, id, err)
-		return
+		return nil
 	}
 	if err := a.store.SetMedia(chat, id, path, ref.MIME, int64(len(data)),
 		ref.Kind, ref.Name); err != nil {
 		log.Printf("media store %s/%s: %v", chat, id, err)
-		return
+		return nil
 	}
-	a.hub.broadcast(eventMedia{
+	return &eventMedia{
 		Event: "media", Chat: chat, ID: id, Path: path, Kind: ref.Kind,
 		MIME: ref.MIME, Name: ref.Name, Size: int64(len(data)),
-	})
+	}
 }
 
 func (a *App) writeMedia(chat, id string, ref *mediaRef, data []byte) (string, error) {
@@ -266,12 +325,9 @@ func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
 	if path == "" {
 		return fmt.Errorf("no file")
 	}
-	jid, err := parseJID(chat)
+	jid, err := parseRecipientJID(chat)
 	if err != nil {
 		return err
-	}
-	if !supportedChat(jid) {
-		return fmt.Errorf("unsupported chat %s", chat)
 	}
 	if a.mock {
 		return a.mockUpload(chat, path, caption, jid)
