@@ -1,0 +1,84 @@
+# weewassup
+
+WhatsApp for WeeChat: native C plugin (`weewassup.so`, `/cwassup`) plus a Go
+sidecar (`weewassupd`) using whatsmeow. WhatsApp has no bot API; never attempt
+to implement the protocol in C.
+
+## Build / test
+
+```sh
+make            # C plugin + Go daemon
+make install    # ~/.local/share/weechat/plugins + ~/.local/bin
+make test       # mock daemon protocol + go test
+```
+
+Dependencies: WeeChat 4.x headers, json-c, pkg-config, Go 1.26+.
+
+## Architecture
+
+```
+weewassup.c     plugin init, config, /cwassup, JSON event dispatch
+wassup_ipc.c    unix socket (0600), line framing, daemon spawn/double-fork
+wassup_chat.c   chat model, buffers, history, read receipts
+daemon/         whatsmeow client, SQLite session + local history, JSON protocol
+```
+
+- One JSON object per line in both directions. Requests have `id` + `cmd`;
+  replies echo both. Events have `event`.
+- The daemon is independent of the plugin: unloading the plugin leaves it
+  running so messages keep arriving. `/cwassup quit` stops it.
+- State: `$XDG_DATA_HOME/weewassup/{store.db,history.db}`.
+  Socket: `$XDG_RUNTIME_DIR/weewassup/weewassup.sock` unless configured.
+- `store.db` is whatsmeow's Signal/device store. Do not share it between
+  daemons; two connections with the same keys get `StreamReplaced`.
+- `history.db` is fed by live events and `events.HistorySync`. WhatsApp does
+  not expose arbitrary cloud history; do not promise backfill.
+
+## Safety
+
+- Never log session keys, QR refs or phone numbers at info level.
+- Socket must stay `0600`; reject/ignore other users' connections.
+- Remote text is untrusted: `wassup_clean_text()` strips control bytes
+  (including WeeChat color `\x19`) and newlines before printing.
+- Do not create buffers for every historical chat on connect; buffers are
+  created on message or `/cwassup open`.
+- History and chat events are served from SQLite; do not turn them into
+  network requests per buffer.
+- Group name resolution (`GetGroupInfo`) is on-demand and cached; keep it
+  that way.
+
+## Live testing
+
+`../weeslack-c/tools/weechat-cmd.sh` works with the running WeeChat debug
+socket. Mock mode requires no phone:
+
+```sh
+./daemon/weewassupd --mock --socket /tmp/wa.sock --state-dir /tmp/wa-state &
+# in WeeChat:
+/set weewassup.daemon.socket /tmp/wa.sock
+/set weewassup.daemon.state_dir /tmp/wa-state
+/plugin unload weewassup
+/plugin load weewassup
+/cwassup connect
+/cwassup open Alice
+```
+
+Do not `pkill -f 'weewassupd --mock'` from an agent shell: the pattern matches
+the shell itself. Use `pkill -f '[w]eewassupd --mock'`.
+
+Unload then wait before loading again; WeeChat rejects an immediate reload
+with "a plugin with same name already exists" until buffers are gone.
+
+## Media previews
+
+Not implemented yet. The daemon must download/decrypt media first; then the
+weechat-icat invocation, image-dimension probe and ffmpeg first-frame code
+from `weeslack-c/slack_event.c` can be lifted into a generic
+`wassup_preview.c`. Do not add dead preview code before a real media path
+exists.
+
+## Style
+
+C11, `-Wall -Wextra -Werror -pedantic`, `snprintf`, `calloc`, no
+`strcpy`/`sprintf`. Go: gofmt, no CGO. Keep commits small; terse imperative
+subject, explain rate-limit or protocol tradeoffs in the body.

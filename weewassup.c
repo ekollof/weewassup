@@ -1,0 +1,1290 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <json-c/json.h>
+#include <weechat/weechat-plugin.h>
+
+#include "weewassup.h"
+
+WEECHAT_PLUGIN_NAME("weewassup")
+WEECHAT_PLUGIN_DESCRIPTION("WhatsApp support for WeeChat (whatsmeow bridge)")
+WEECHAT_PLUGIN_VERSION(WEEWASSUP_VERSION)
+WEECHAT_PLUGIN_AUTHOR("Emiel Kollof")
+WEECHAT_PLUGIN_LICENSE("BSD-2-Clause")
+
+struct t_weechat_plugin *weechat_plugin = NULL;
+struct t_wassup_config wassup_config;
+struct t_wassup_account *wassup_account = NULL;
+
+static int wassup_chats_print_pending = 0;
+
+static void wassup_config_init(void);
+static void wassup_config_free(void);
+static int wassup_config_reload_cb(const void *pointer, void *data,
+                                   struct t_config_file *config_file);
+static int wassup_command_cb(const void *pointer, void *data,
+                             struct t_gui_buffer *buffer, int argc,
+                             char **argv, char **argv_eol);
+static int wassup_autoconnect_cb(const void *pointer, void *data,
+                                 int remaining_calls);
+static int wassup_spawn_retry_cb(const void *pointer, void *data,
+                                 int remaining_calls);
+
+static const char *
+wassup_jstr(struct json_object *obj, const char *key)
+{
+    struct json_object *value = NULL;
+
+    if (!obj || !key)
+        return NULL;
+    if (!json_object_object_get_ex(obj, key, &value))
+        return NULL;
+    if (json_object_is_type(value, json_type_string))
+        return json_object_get_string(value);
+    return NULL;
+}
+
+static long long
+wassup_jll(struct json_object *obj, const char *key, long long def)
+{
+    struct json_object *value = NULL;
+
+    if (!obj || !key)
+        return def;
+    if (!json_object_object_get_ex(obj, key, &value))
+        return def;
+    if (!json_object_is_type(value, json_type_int))
+        return def;
+    return (long long)json_object_get_int64(value);
+}
+
+static int
+wassup_jbool(struct json_object *obj, const char *key)
+{
+    struct json_object *value = NULL;
+
+    if (!obj || !key)
+        return 0;
+    if (!json_object_object_get_ex(obj, key, &value))
+        return 0;
+    return json_object_get_boolean(value) ? 1 : 0;
+}
+
+static void
+wassup_set_string(char **dst, const char *value)
+{
+    char *copy = NULL;
+
+    if (value)
+    {
+        copy = strdup(value);
+        if (!copy)
+            return;
+    }
+    free(*dst);
+    *dst = copy;
+}
+
+static void
+wassup_expand_path(const char *in, char *out, size_t out_size)
+{
+    const char *home;
+
+    if (!in || !in[0])
+    {
+        snprintf(out, out_size, "%s", in ? in : "");
+        return;
+    }
+    if (in[0] == '~' && (in[1] == '/' || in[1] == '\0'))
+    {
+        home = getenv("HOME");
+        if (home && home[0])
+        {
+            snprintf(out, out_size, "%s%s", home, in + 1);
+            return;
+        }
+    }
+    snprintf(out, out_size, "%s", in);
+}
+
+void
+wassup_resolve_state_dir(char *out, size_t out_size)
+{
+    const char *cfg = weechat_config_string(wassup_config.daemon_state_dir);
+    const char *xdg;
+    const char *home;
+
+    if (cfg && cfg[0])
+    {
+        wassup_expand_path(cfg, out, out_size);
+        return;
+    }
+    xdg = getenv("XDG_DATA_HOME");
+    if (xdg && xdg[0])
+    {
+        snprintf(out, out_size, "%s/weewassup", xdg);
+        return;
+    }
+    home = getenv("HOME");
+    if (home && home[0])
+    {
+        snprintf(out, out_size, "%s/.local/share/weewassup", home);
+        return;
+    }
+    snprintf(out, out_size, "/tmp/weewassup");
+}
+
+void
+wassup_resolve_socket(char *out, size_t out_size)
+{
+    const char *cfg = weechat_config_string(wassup_config.daemon_socket);
+    const char *runtime;
+    char state[512];
+
+    if (cfg && cfg[0])
+    {
+        snprintf(out, out_size, "%s", cfg);
+        return;
+    }
+    runtime = getenv("XDG_RUNTIME_DIR");
+    if (runtime && runtime[0])
+    {
+        snprintf(out, out_size, "%s/weewassup/weewassup.sock", runtime);
+        return;
+    }
+    wassup_resolve_state_dir(state, sizeof(state));
+    snprintf(out, out_size, "%s/weewassup.sock", state);
+}
+
+void
+wassup_printf(const char *fmt, ...)
+{
+    char message[8192];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(message, sizeof(message), fmt, ap);
+    va_end(ap);
+    weechat_printf(wassup_account ? wassup_account->server_buffer : NULL,
+                   "%s", message);
+}
+
+void
+wassup_error(const char *fmt, ...)
+{
+    char message[4096];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(message, sizeof(message), fmt, ap);
+    va_end(ap);
+    weechat_printf(wassup_account ? wassup_account->server_buffer : NULL,
+                   "%sweewassup: %s", weechat_prefix("error"), message);
+}
+
+struct json_object *
+wassup_request_new(struct t_wassup_account *account, const char *cmd)
+{
+    struct json_object *request;
+
+    if (!account || !cmd)
+        return NULL;
+    request = json_object_new_object();
+    if (!request)
+        return NULL;
+    account->next_request_id++;
+    json_object_object_add(request, "id",
+                           json_object_new_int(account->next_request_id));
+    json_object_object_add(request, "cmd", json_object_new_string(cmd));
+    return request;
+}
+
+int
+wassup_request_send(struct t_wassup_account *account,
+                    struct json_object *request)
+{
+    (void)account;
+    if (!request)
+        return -1;
+    if (!wassup_ipc_is_connected())
+    {
+        wassup_error("not connected to weewassupd (run /cwassup connect)");
+        json_object_put(request);
+        return -1;
+    }
+    if (wassup_ipc_send_json(request) != 0)
+    {
+        wassup_error("failed to send request to weewassupd");
+        return -1;
+    }
+    return 0;
+}
+
+static void
+wassup_debug_line(const char *direction, const char *line)
+{
+    char trimmed[1024];
+
+    if (!weechat_config_boolean(wassup_config.look_debug) || !line)
+        return;
+    snprintf(trimmed, sizeof(trimmed), "%s", line);
+    wassup_printf("%s[%s] %s", weechat_color("darkgray"), direction, trimmed);
+}
+
+static void
+wassup_account_set_state(const char *state, const char *me, const char *reason)
+{
+    int changed;
+
+    if (!wassup_account || !state)
+        return;
+    changed = !wassup_account->state || strcmp(wassup_account->state, state) != 0;
+    wassup_set_string(&wassup_account->state, state);
+    if (me && me[0])
+        wassup_set_string(&wassup_account->me, me);
+
+    if (!changed)
+        return;
+
+    if (strcmp(state, "connected") == 0)
+    {
+        wassup_printf("%sWhatsApp connected%s%s%s", weechat_prefix("network"),
+                      (wassup_account->me && wassup_account->me[0]) ? " as " : "",
+                      (wassup_account->me && wassup_account->me[0]) ? wassup_account->me : "",
+                      "");
+    }
+    else if (strcmp(state, "connecting") == 0)
+    {
+        wassup_printf("%sWhatsApp connecting...", weechat_prefix("network"));
+    }
+    else if (strcmp(state, "qr") == 0)
+    {
+        wassup_printf("%sWhatsApp: link this device with the QR code below",
+                      weechat_prefix("network"));
+    }
+    else if (strcmp(state, "paircode") == 0)
+    {
+        wassup_printf("%sWhatsApp: enter the pairing code shown below on your phone",
+                      weechat_prefix("network"));
+    }
+    else if (strcmp(state, "logged_out") == 0)
+    {
+        wassup_printf("%sWhatsApp: logged out / device unlinked",
+                      weechat_prefix("network"));
+    }
+    else if (strcmp(state, "disconnected") == 0)
+    {
+        wassup_printf("%sWhatsApp disconnected%s%s", weechat_prefix("network"),
+                      (reason && reason[0]) ? ": " : "",
+                      (reason && reason[0]) ? reason : "");
+    }
+}
+
+static void
+wassup_print_chat_list(struct json_object *chats)
+{
+    size_t i, size;
+
+    if (!chats || !json_object_is_type(chats, json_type_array))
+        return;
+    size = json_object_array_length(chats);
+    wassup_printf("%s%d chat%s", weechat_prefix("network"), (int)size,
+                  size == 1 ? "" : "s");
+    for (i = 0; i < size && i < 40; i++)
+    {
+        struct json_object *c = json_object_array_get_idx(chats, i);
+        const char *jid = wassup_jstr(c, "jid");
+        const char *name = wassup_jstr(c, "name");
+        const char *kind = wassup_jstr(c, "kind");
+        int unread = (int)wassup_jll(c, "unread", 0);
+
+        wassup_printf("  %s%-28s%s %s%s%s%s",
+                      weechat_color("white"),
+                      (name && name[0]) ? name : jid,
+                      weechat_color("reset"),
+                      (kind && strcmp(kind, "group") == 0) ? "group" : "dm ",
+                      unread > 0 ? "  " : "",
+                      unread > 0 ? "[unread]" : "",
+                      "");
+        if (jid && name && name[0])
+            wassup_printf("      %s%s%s", weechat_color("darkgray"), jid,
+                          weechat_color("reset"));
+    }
+    if (size > 40)
+        wassup_printf("  ... and %d more", (int)size - 40);
+}
+
+static void
+wassup_handle_message(struct json_object *obj)
+{
+    const char *jid = wassup_jstr(obj, "chat");
+    const char *name = wassup_jstr(obj, "chat_name");
+    const char *id = wassup_jstr(obj, "id");
+    const char *sender = wassup_jstr(obj, "sender");
+    const char *sender_name = wassup_jstr(obj, "sender_name");
+    const char *text = wassup_jstr(obj, "text");
+    long long ts = wassup_jll(obj, "ts", 0);
+    int from_me = wassup_jbool(obj, "from_me");
+    int is_group = wassup_jbool(obj, "is_group");
+    struct t_wassup_chat *chat;
+
+    if (!jid || !jid[0] || !text)
+        return;
+    chat = wassup_chat_ensure(wassup_account, jid, name,
+                              is_group ? "group" : "dm", 1);
+    if (!chat)
+        return;
+
+    if (!from_me)
+    {
+        if (id)
+            wassup_set_string(&chat->last_in_id, id);
+        if (sender)
+            wassup_set_string(&chat->last_in_sender, sender);
+        chat->last_in_ts = ts;
+    }
+    wassup_chat_print(chat, ts, from_me, sender_name, text, 0);
+
+    if (is_group)
+    {
+        if (name && name[0])
+            wassup_chat_update(wassup_account, jid, name, "group", -1, ts);
+        else
+            wassup_chat_update(wassup_account, jid, NULL, "group", -1, ts);
+    }
+
+    if (!from_me && chat->buffer && weechat_current_buffer() == chat->buffer)
+        wassup_chat_send_read(chat);
+}
+
+static void
+wassup_handle_chat(struct json_object *obj)
+{
+    const char *jid = wassup_jstr(obj, "jid");
+    const char *name = wassup_jstr(obj, "name");
+    const char *kind = wassup_jstr(obj, "kind");
+    int unread = (int)wassup_jll(obj, "unread", -1);
+    long long last_ts = wassup_jll(obj, "last_ts", 0);
+    struct t_wassup_chat *chat;
+
+    if (!jid || !jid[0])
+        return;
+    chat = wassup_chat_ensure(wassup_account, jid, name,
+                              (kind && kind[0]) ? kind : "dm", 0);
+    if (!chat)
+        return;
+    /* A focused chat is read, even if a chat event races the receipt. */
+    if (chat->buffer && weechat_current_buffer() == chat->buffer)
+        unread = 0;
+    wassup_chat_update(wassup_account, jid, name, kind, unread, last_ts);
+    if (chat->buffer)
+        weechat_buffer_set(chat->buffer, "localvar_set_channel",
+                           (name && name[0]) ? name : jid);
+}
+
+static void
+wassup_handle_history(struct json_object *obj, const char *fallback_jid)
+{
+    const char *jid = wassup_jstr(obj, "chat");
+    struct json_object *messages = NULL;
+    struct t_wassup_chat *chat;
+
+    if (!jid || !jid[0])
+        jid = fallback_jid;
+    if (!jid || !jid[0])
+        return;
+    if (!json_object_object_get_ex(obj, "messages", &messages))
+        return;
+    chat = wassup_chat_search(wassup_account, jid);
+    if (!chat)
+        chat = wassup_chat_ensure(wassup_account, jid, NULL, "dm", 0);
+    if (!chat)
+        return;
+    wassup_chat_print_history(chat, messages);
+}
+
+static void
+wassup_handle_response(struct json_object *obj)
+{
+    const char *cmd = wassup_jstr(obj, "cmd");
+    const char *error = wassup_jstr(obj, "error");
+    int ok = wassup_jbool(obj, "ok");
+
+    if (!ok)
+    {
+        wassup_error("%s failed: %s", cmd ? cmd : "request",
+                     (error && error[0]) ? error : "unknown error");
+        return;
+    }
+    if (!cmd)
+        return;
+
+    if (strcmp(cmd, "login") == 0 || strcmp(cmd, "reconnect") == 0)
+    {
+        const char *state = wassup_jstr(obj, "state");
+        wassup_printf("%sWhatsApp: %s", weechat_prefix("network"),
+                      state ? state : "ok");
+    }
+    else if (strcmp(cmd, "logout") == 0)
+    {
+        wassup_printf("%sWhatsApp session removed", weechat_prefix("network"));
+    }
+    else if (strcmp(cmd, "pair") == 0)
+    {
+        wassup_printf("%sPairing code requested", weechat_prefix("network"));
+    }
+    else if (strcmp(cmd, "disconnect") == 0)
+    {
+        wassup_printf("%sWhatsApp disconnected", weechat_prefix("network"));
+    }
+    else if (strcmp(cmd, "status") == 0)
+    {
+        const char *state = wassup_jstr(obj, "state");
+        const char *me = wassup_jstr(obj, "me");
+        long long chats = wassup_jll(obj, "chats_count", 0);
+        long long messages = wassup_jll(obj, "messages_count", 0);
+
+        wassup_printf("%sstate=%s  me=%s  chats=%lld  messages=%lld",
+                      weechat_prefix("network"),
+                      state ? state : "?",
+                      (me && me[0]) ? me : "-",
+                      chats, messages);
+    }
+    else if (strcmp(cmd, "chats") == 0)
+    {
+        struct json_object *chats = NULL;
+        if (json_object_object_get_ex(obj, "chats", &chats))
+        {
+            size_t i, size = json_object_array_length(chats);
+            for (i = 0; i < size; i++)
+                wassup_handle_chat(json_object_array_get_idx(chats, i));
+            if (wassup_chats_print_pending)
+                wassup_print_chat_list(chats);
+        }
+        wassup_chats_print_pending = 0;
+    }
+    else if (strcmp(cmd, "history") == 0)
+    {
+        wassup_handle_history(obj, wassup_jstr(obj, "chat"));
+    }
+    else if (strcmp(cmd, "version") == 0)
+    {
+        const char *version = wassup_jstr(obj, "version");
+        wassup_printf("%splugin %s, daemon %s", weechat_prefix("network"),
+                      WEEWASSUP_VERSION, version ? version : "?");
+    }
+    /* send/read/ping are silent when successful */
+}
+
+static void
+wassup_handle_event(struct json_object *obj, const char *event)
+{
+    if (strcmp(event, "status") == 0)
+    {
+        wassup_account_set_state(wassup_jstr(obj, "state"),
+                                 wassup_jstr(obj, "me"),
+                                 wassup_jstr(obj, "reason"));
+        if (wassup_account &&
+            strcmp(wassup_account->state ? wassup_account->state : "", "connected") == 0)
+        {
+            struct json_object *request =
+                wassup_request_new(wassup_account, "chats");
+            if (request)
+                wassup_request_send(wassup_account, request);
+        }
+    }
+    else if (strcmp(event, "qr") == 0)
+    {
+        struct json_object *lines = NULL;
+        size_t i, size;
+        int expires = (int)wassup_jll(obj, "expires", 0);
+
+        wassup_printf("%sScan with WhatsApp -> Linked devices -> Link a device%s",
+                      weechat_color("yellow"), weechat_color("reset"));
+        if (expires > 0)
+            wassup_printf("   (this code expires in %d seconds)", expires);
+        if (json_object_object_get_ex(obj, "lines", &lines))
+        {
+            size = json_object_array_length(lines);
+            for (i = 0; i < size; i++)
+            {
+                struct json_object *line = json_object_array_get_idx(lines, i);
+                if (json_object_is_type(line, json_type_string))
+                {
+                    weechat_printf_date_tags(wassup_account->server_buffer, 0,
+                                             "no_log,no_highlight,no_notify",
+                                             "%s", json_object_get_string(line));
+                }
+            }
+        }
+        wassup_printf("%sQR refreshes automatically; scan any visible code.",
+                      weechat_color("darkgray"));
+    }
+    else if (strcmp(event, "paircode") == 0)
+    {
+        const char *code = wassup_jstr(obj, "code");
+        wassup_printf("%sPairing code: %s%s%s", weechat_prefix("network"),
+                      weechat_color("bold"), code ? code : "?",
+                      weechat_color("reset"));
+    }
+    else if (strcmp(event, "chat") == 0)
+    {
+        wassup_handle_chat(obj);
+    }
+    else if (strcmp(event, "message") == 0)
+    {
+        wassup_handle_message(obj);
+    }
+    else if (strcmp(event, "history") == 0)
+    {
+        wassup_handle_history(obj, NULL);
+    }
+    else if (strcmp(event, "sync") == 0)
+    {
+        long long chats = wassup_jll(obj, "chats", 0);
+        long long messages = wassup_jll(obj, "messages", 0);
+        wassup_printf("%sHistory sync: %lld new message%s across %lld chat%s",
+                      weechat_prefix("network"), messages,
+                      messages == 1 ? "" : "s", chats,
+                      chats == 1 ? "" : "s");
+    }
+    else if (strcmp(event, "error") == 0)
+    {
+        wassup_error("%s", wassup_jstr(obj, "message"));
+    }
+}
+
+int
+wassup_handle_line(const char *line)
+{
+    struct json_object *obj;
+    const char *event;
+
+    if (!line || !line[0])
+        return -1;
+    wassup_debug_line("recv", line);
+    obj = json_tokener_parse(line);
+    if (!obj)
+    {
+        wassup_error("invalid JSON from weewassupd");
+        return -1;
+    }
+    if (!json_object_is_type(obj, json_type_object))
+    {
+        json_object_put(obj);
+        return -1;
+    }
+
+    event = wassup_jstr(obj, "event");
+    if (event)
+    {
+        wassup_handle_event(obj, event);
+    }
+    else
+    {
+        wassup_handle_response(obj);
+    }
+    json_object_put(obj);
+    return 0;
+}
+
+void
+wassup_daemon_disconnect_notice(void)
+{
+    if (wassup_account)
+        wassup_set_string(&wassup_account->state, "disconnected");
+    wassup_error("connection to weewassupd lost (daemon may have exited)");
+}
+
+static int
+wassup_spawn_daemon(void)
+{
+    char path[1024];
+    char home_daemon[1024];
+    char sock[1024];
+    char state[1024];
+    char log[1200];
+    const char *home;
+    pid_t pid;
+    int status = 0;
+
+    wassup_expand_path(weechat_config_string(wassup_config.daemon_path),
+                       path, sizeof(path));
+    if (!path[0])
+        snprintf(path, sizeof(path), "weewassupd");
+
+    if (!strchr(path, '/'))
+    {
+        home = getenv("HOME");
+        if (home && home[0])
+        {
+            snprintf(home_daemon, sizeof(home_daemon),
+                     "%s/.local/bin/weewassupd", home);
+            if (access(home_daemon, X_OK) == 0)
+                snprintf(path, sizeof(path), "%s", home_daemon);
+        }
+    }
+
+    wassup_resolve_socket(sock, sizeof(sock));
+    wassup_resolve_state_dir(state, sizeof(state));
+    snprintf(log, sizeof(log), "%s/weewassupd.log", state);
+
+    pid = fork();
+    if (pid < 0)
+    {
+        wassup_error("fork failed: %s", strerror(errno));
+        return -1;
+    }
+    if (pid == 0)
+    {
+        pid_t grandchild;
+        int devnull;
+        char *argv[12];
+        int n = 0;
+
+        setsid();
+        grandchild = fork();
+        if (grandchild < 0)
+            _exit(1);
+        if (grandchild > 0)
+            _exit(0);
+
+        devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0)
+        {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
+
+        argv[n++] = path;
+        argv[n++] = "--socket";
+        argv[n++] = sock;
+        argv[n++] = "--state-dir";
+        argv[n++] = state;
+        argv[n++] = "--log";
+        argv[n++] = log;
+        if (weechat_config_boolean(wassup_config.look_debug))
+            argv[n++] = "--debug";
+        argv[n] = NULL;
+
+        if (strchr(path, '/'))
+            execv(path, argv);
+        else
+            execvp(path, argv);
+        _exit(127);
+    }
+
+    waitpid(pid, &status, 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    {
+        wassup_error("failed to start weewassupd");
+        return -1;
+    }
+    return 0;
+}
+
+static int
+wassup_spawn_retry_cb(const void *pointer, void *data, int remaining_calls)
+{
+    char sock[1024];
+    struct json_object *request;
+
+    (void)pointer;
+    (void)data;
+    if (!wassup_account)
+        return WEECHAT_RC_OK;
+
+    wassup_resolve_socket(sock, sizeof(sock));
+    if (wassup_ipc_connect(sock) == 0)
+    {
+        wassup_account->spawn_attempts = 0;
+        if (wassup_account->spawn_timer)
+        {
+            weechat_unhook(wassup_account->spawn_timer);
+            wassup_account->spawn_timer = NULL;
+        }
+        wassup_printf("%sconnected to weewassupd", weechat_prefix("network"));
+        if (wassup_account->pending_login)
+        {
+            request = wassup_request_new(wassup_account, "login");
+            if (request)
+                wassup_request_send(wassup_account, request);
+            wassup_account->pending_login = 0;
+        }
+        request = wassup_request_new(wassup_account, "chats");
+        if (request)
+            wassup_request_send(wassup_account, request);
+        return WEECHAT_RC_OK;
+    }
+
+    wassup_account->spawn_attempts++;
+    if (remaining_calls <= 1)
+    {
+        char path[1024];
+        wassup_expand_path(weechat_config_string(wassup_config.daemon_path),
+                           path, sizeof(path));
+        wassup_error("weewassupd did not start (%s). Install it with "
+                     "'make install' or set daemon.path.",
+                     path[0] ? path : "weewassupd");
+        if (wassup_account->spawn_timer)
+        {
+            weechat_unhook(wassup_account->spawn_timer);
+            wassup_account->spawn_timer = NULL;
+        }
+    }
+    return WEECHAT_RC_OK;
+}
+
+void
+wassup_daemon_connect(int login)
+{
+    char sock[1024];
+    struct json_object *request;
+
+    if (!wassup_account)
+        return;
+
+    wassup_resolve_socket(sock, sizeof(sock));
+    if (wassup_ipc_connect(sock) == 0)
+    {
+        wassup_chats_print_pending = 0;
+        if (login)
+        {
+            request = wassup_request_new(wassup_account, "login");
+            if (request)
+                wassup_request_send(wassup_account, request);
+        }
+        request = wassup_request_new(wassup_account, "chats");
+        if (request)
+            wassup_request_send(wassup_account, request);
+        return;
+    }
+
+    if (!weechat_config_boolean(wassup_config.daemon_auto_start))
+    {
+        wassup_error("weewassupd is not running (%s); start it or enable "
+                     "daemon.auto_start", sock);
+        return;
+    }
+    if (wassup_account->spawn_timer)
+        return;
+
+    wassup_printf("%sstarting weewassupd...", weechat_prefix("network"));
+    if (wassup_spawn_daemon() != 0)
+        return;
+    wassup_account->pending_login = login;
+    wassup_account->spawn_attempts = 0;
+    wassup_account->spawn_timer = weechat_hook_timer(
+        200, 0, 30, &wassup_spawn_retry_cb, NULL, NULL);
+}
+
+static int
+wassup_autoconnect_cb(const void *pointer, void *data, int remaining_calls)
+{
+    const char *wc_auto;
+
+    (void)pointer;
+    (void)data;
+    (void)remaining_calls;
+
+    if (!weechat_config_boolean(wassup_config.daemon_auto_connect))
+        return WEECHAT_RC_OK;
+    wc_auto = weechat_info_get("auto_connect", "");
+    if (wc_auto && strcmp(wc_auto, "0") == 0)
+        return WEECHAT_RC_OK;
+    wassup_daemon_connect(1);
+    return WEECHAT_RC_OK;
+}
+
+static struct t_wassup_chat *
+wassup_command_chat(struct t_gui_buffer *buffer)
+{
+    struct t_wassup_chat *chat = wassup_chat_from_buffer(buffer);
+
+    if (!chat)
+        chat = wassup_chat_from_buffer(weechat_current_buffer());
+    return chat;
+}
+
+static void
+wassup_cmd_help(void)
+{
+    wassup_printf("%s/cwassup <command>%s", weechat_color("bold"),
+                  weechat_color("reset"));
+    wassup_printf("  connect              Start weewassupd / connect to WhatsApp");
+    wassup_printf("  reconnect            Reconnect the WhatsApp websocket");
+    wassup_printf("  disconnect           Drop the WhatsApp websocket (session kept)");
+    wassup_printf("  logout -yes          Unlink this device and delete the local session");
+    wassup_printf("  pair <phone>         Pair with a phone number (digits, international)");
+    wassup_printf("  status               Show connection and local history status");
+    wassup_printf("  chats                List known chats");
+    wassup_printf("  open <name|jid>      Open a known chat, or start a DM by phone/JID");
+    wassup_printf("  history [count]      Load local history into the current chat");
+    wassup_printf("  send <text>          Send text to the current chat");
+    wassup_printf("  read                 Mark the current chat read");
+    wassup_printf("  quit                 Stop weewassupd");
+    wassup_printf("  debug                Toggle raw JSON logging");
+    wassup_printf("  version              Show plugin and daemon versions");
+}
+
+static struct t_wassup_chat *
+wassup_find_chat(const char *needle)
+{
+    struct t_wassup_chat *chat;
+    char digits[64];
+    size_t n = 0;
+    const char *p;
+
+    if (!needle || !needle[0])
+        return NULL;
+    for (chat = wassup_account->chats; chat; chat = chat->next_chat)
+    {
+        if (chat->jid && weechat_strcasecmp(chat->jid, needle) == 0)
+            return chat;
+        if (chat->name && weechat_strcasecmp(chat->name, needle) == 0)
+            return chat;
+    }
+    for (chat = wassup_account->chats; chat; chat = chat->next_chat)
+    {
+        if (chat->name && weechat_strcasestr(chat->name, needle))
+            return chat;
+    }
+
+    if (strchr(needle, '@'))
+    {
+        if (strstr(needle, "@g.us"))
+            return wassup_chat_ensure(wassup_account, needle, needle, "group", 0);
+        return wassup_chat_ensure(wassup_account, needle, needle, "dm", 0);
+    }
+
+    for (p = needle; *p && n + 1 < sizeof(digits); p++)
+    {
+        if (*p >= '0' && *p <= '9')
+            digits[n++] = *p;
+    }
+    digits[n] = '\0';
+    if (n >= 6)
+    {
+        char jid[128];
+        snprintf(jid, sizeof(jid), "%s@s.whatsapp.net", digits);
+        return wassup_chat_ensure(wassup_account, jid, digits, "dm", 0);
+    }
+    return NULL;
+}
+
+static void
+wassup_cmd_open(const char *needle)
+{
+    struct t_wassup_chat *chat = wassup_find_chat(needle);
+    const char *full_name;
+    char command[512];
+
+    if (!chat)
+    {
+        wassup_error("no chat matching '%s'", needle ? needle : "");
+        return;
+    }
+    if (!chat->buffer)
+    {
+        /* ensure() already tried; create a live buffer for this chat */
+        wassup_chat_ensure(wassup_account, chat->jid, chat->name, chat->kind, 1);
+    }
+    if (!chat->buffer)
+    {
+        wassup_error("could not create buffer for %s", chat->jid);
+        return;
+    }
+    full_name = weechat_buffer_get_string(chat->buffer, "full_name");
+    weechat_buffer_set(chat->buffer, "hidden", "0");
+    snprintf(command, sizeof(command), "/buffer %s",
+             (full_name && full_name[0]) ? full_name : "");
+    weechat_command(chat->buffer, command);
+}
+
+static int
+wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
+                  int argc, char **argv, char **argv_eol)
+{
+    const char *cmd;
+    struct t_wassup_chat *chat;
+    struct json_object *request;
+
+    (void)pointer;
+    (void)data;
+
+    if (!wassup_account)
+        return WEECHAT_RC_OK;
+    if (argc < 2)
+    {
+        wassup_cmd_help();
+        return WEECHAT_RC_OK;
+    }
+    cmd = argv[1];
+
+    if (weechat_strcasecmp(cmd, "connect") == 0)
+    {
+        wassup_daemon_connect(1);
+    }
+    else if (weechat_strcasecmp(cmd, "reconnect") == 0)
+    {
+        if (!wassup_ipc_is_connected())
+        {
+            wassup_daemon_connect(1);
+            return WEECHAT_RC_OK;
+        }
+        request = wassup_request_new(wassup_account, "reconnect");
+        if (request)
+            wassup_request_send(wassup_account, request);
+    }
+    else if (weechat_strcasecmp(cmd, "disconnect") == 0)
+    {
+        request = wassup_request_new(wassup_account, "disconnect");
+        if (request)
+            wassup_request_send(wassup_account, request);
+    }
+    else if (weechat_strcasecmp(cmd, "logout") == 0)
+    {
+        if (argc < 3 || weechat_strcasecmp(argv[2], "-yes") != 0)
+        {
+            wassup_error("this unlinks the device; use /cwassup logout -yes");
+            return WEECHAT_RC_OK;
+        }
+        request = wassup_request_new(wassup_account, "logout");
+        if (request)
+            wassup_request_send(wassup_account, request);
+    }
+    else if (weechat_strcasecmp(cmd, "pair") == 0)
+    {
+        if (argc < 3)
+        {
+            wassup_error("usage: /cwassup pair <international phone, digits only>");
+            return WEECHAT_RC_OK;
+        }
+        if (!wassup_ipc_is_connected())
+        {
+            wassup_daemon_connect(0);
+            wassup_error("daemon starting; run /cwassup pair again in a moment");
+            return WEECHAT_RC_OK;
+        }
+        request = wassup_request_new(wassup_account, "pair");
+        if (request)
+        {
+            json_object_object_add(request, "phone",
+                                   json_object_new_string(argv_eol[2]));
+            wassup_request_send(wassup_account, request);
+        }
+    }
+    else if (weechat_strcasecmp(cmd, "status") == 0)
+    {
+        if (wassup_ipc_is_connected())
+        {
+            request = wassup_request_new(wassup_account, "status");
+            if (request)
+                wassup_request_send(wassup_account, request);
+        }
+        else
+        {
+            wassup_printf("%sdaemon not connected; state=%s", weechat_prefix("network"),
+                          wassup_account->state ? wassup_account->state : "idle");
+        }
+    }
+    else if (weechat_strcasecmp(cmd, "chats") == 0)
+    {
+        wassup_chats_print_pending = 1;
+        request = wassup_request_new(wassup_account, "chats");
+        if (request && wassup_request_send(wassup_account, request) != 0)
+            wassup_chats_print_pending = 0;
+    }
+    else if (weechat_strcasecmp(cmd, "open") == 0)
+    {
+        if (argc < 3)
+            wassup_error("usage: /cwassup open <name|jid|phone>");
+        else
+            wassup_cmd_open(argv_eol[2]);
+    }
+    else if (weechat_strcasecmp(cmd, "history") == 0)
+    {
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+            return WEECHAT_RC_OK;
+        }
+        chat->history_loaded = 0;
+        chat->history_pending = 0;
+        wassup_chat_request_history(chat, (argc >= 3) ? atoi(argv[2]) : 0);
+    }
+    else if (weechat_strcasecmp(cmd, "send") == 0)
+    {
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+            return WEECHAT_RC_OK;
+        }
+        if (argc < 3)
+            wassup_error("usage: /cwassup send <text>");
+        else
+            wassup_chat_send_text(chat, argv_eol[2]);
+    }
+    else if (weechat_strcasecmp(cmd, "read") == 0)
+    {
+        chat = wassup_command_chat(buffer);
+        if (chat)
+            wassup_chat_send_read(chat);
+    }
+    else if (weechat_strcasecmp(cmd, "quit") == 0)
+    {
+        request = wassup_request_new(wassup_account, "quit");
+        if (request && wassup_request_send(wassup_account, request) == 0)
+        {
+            wassup_ipc_close();
+            wassup_printf("%sstopped weewassupd", weechat_prefix("network"));
+        }
+    }
+    else if (weechat_strcasecmp(cmd, "debug") == 0)
+    {
+        int on = !weechat_config_boolean(wassup_config.look_debug);
+        weechat_config_option_set(wassup_config.look_debug, on ? "on" : "off", 1);
+        wassup_printf("%sdebug logging %s", weechat_prefix("network"),
+                      on ? "on" : "off");
+    }
+    else if (weechat_strcasecmp(cmd, "version") == 0)
+    {
+        wassup_printf("%sweewassup %s", weechat_prefix("network"),
+                      WEEWASSUP_VERSION);
+        if (wassup_ipc_is_connected())
+        {
+            request = wassup_request_new(wassup_account, "version");
+            if (request)
+                wassup_request_send(wassup_account, request);
+        }
+    }
+    else if (weechat_strcasecmp(cmd, "help") == 0)
+    {
+        wassup_cmd_help();
+    }
+    else
+    {
+        wassup_error("unknown command '%s' (try /cwassup help)", cmd);
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+wassup_config_reload_cb(const void *pointer, void *data,
+                        struct t_config_file *config_file)
+{
+    (void)pointer;
+    (void)data;
+    return weechat_config_read(config_file);
+}
+
+static void
+wassup_config_init(void)
+{
+    wassup_config.file = weechat_config_new("weewassup",
+                                            &wassup_config_reload_cb,
+                                            NULL, NULL);
+    if (!wassup_config.file)
+        return;
+
+    wassup_config.section_daemon = weechat_config_new_section(
+        wassup_config.file, "daemon", 1, 1,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, NULL, NULL);
+    wassup_config.section_look = weechat_config_new_section(
+        wassup_config.file, "look", 1, 1,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.daemon_path = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_daemon,
+        "path", "string",
+        "Path to the weewassupd binary (looked up in PATH when no '/')",
+        NULL, 0, 0, "weewassupd", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.daemon_socket = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_daemon,
+        "socket", "string",
+        "Unix socket for weewassupd (empty = $XDG_RUNTIME_DIR/weewassup/weewassup.sock)",
+        NULL, 0, 0, "", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.daemon_state_dir = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_daemon,
+        "state_dir", "string",
+        "weewassupd state directory (empty = $XDG_DATA_HOME/weewassup)",
+        NULL, 0, 0, "", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.daemon_auto_start = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_daemon,
+        "auto_start", "boolean",
+        "Start weewassupd automatically when /cwassup connect needs it",
+        NULL, 0, 0, "on", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.daemon_auto_connect = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_daemon,
+        "auto_connect", "boolean",
+        "Connect on plugin load (respects WeeChat -a / auto_connect=off)",
+        NULL, 0, 0, "on", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_history_count = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "history_count", "integer",
+        "Local history messages to load into a chat buffer",
+        NULL, 1, 1000, "100", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_debug = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "debug", "boolean",
+        "Log raw JSON traffic in the WhatsApp server buffer",
+        NULL, 0, 0, "off", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_read_on_focus = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "read_on_focus", "boolean",
+        "Send read receipts when a chat is focused",
+        NULL, 0, 0, "on", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_color_nick = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "color_nick", "color",
+        "Color for other people's nicknames",
+        NULL, 0, 0, "cyan", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_color_self = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "color_self", "color",
+        "Color for your own nickname",
+        NULL, 0, 0, "green", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_color_system = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "color_system", "color",
+        "Color for system notices",
+        NULL, 0, 0, "gray", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_color_error = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "color_error", "color",
+        "Color for errors",
+        NULL, 0, 0, "red", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    weechat_config_read(wassup_config.file);
+}
+
+static void
+wassup_config_free(void)
+{
+    if (wassup_config.file)
+    {
+        weechat_config_free(wassup_config.file);
+        wassup_config.file = NULL;
+    }
+}
+
+int
+weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
+{
+    struct t_config_option *history_count;
+
+    (void)argc;
+    (void)argv;
+
+    weechat_plugin = plugin;
+    wassup_config_init();
+
+    wassup_account = calloc(1, sizeof(*wassup_account));
+    if (!wassup_account)
+        return WEECHAT_RC_ERROR;
+    wassup_account->name = strdup("default");
+    wassup_account->state = strdup("idle");
+    wassup_account->me = strdup("");
+    if (!wassup_account->name || !wassup_account->state ||
+        !wassup_account->me)
+        return WEECHAT_RC_ERROR;
+
+    wassup_server_buffer_create(wassup_account);
+    wassup_chat_hook_switch();
+
+    /* Keep natural ordering even if a user lowers the option. */
+    history_count = wassup_config.look_history_count;
+    (void)history_count;
+
+    weechat_hook_command(
+        "cwassup",
+        "WhatsApp commands",
+        "connect|reconnect|disconnect|logout -yes|pair|status|chats|open|"
+        "history|send|read|quit|debug|version|help",
+        "connect:      Start weewassupd and connect to WhatsApp\n"
+        "reconnect:    Reconnect the WhatsApp websocket\n"
+        "disconnect:   Drop the websocket but keep the paired session\n"
+        "logout -yes:  Unlink this device and delete the local session\n"
+        "pair:         Pair with a phone number instead of a QR code\n"
+        "status:       Connection and local history status\n"
+        "chats:        List known chats\n"
+        "open:         Open a chat, or start a DM with a phone number/JID\n"
+        "history:      Load local history into the current chat\n"
+        "send:         Send text to the current chat\n"
+        "read:         Mark the current chat as read\n"
+        "quit:         Stop weewassupd\n"
+        "debug:        Toggle raw JSON logging\n"
+        "version:      Plugin and daemon versions\n"
+        "help:         This help\n"
+        "\n"
+        "Type in a WhatsApp chat buffer to send a message.",
+        "connect|reconnect|disconnect|logout -yes|pair|status|chats|open|"
+        "history|send|read|quit|debug|version|help",
+        &wassup_command_cb, NULL, NULL);
+
+    weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);
+    return WEECHAT_RC_OK;
+}
+
+int
+weechat_plugin_end(struct t_weechat_plugin *plugin)
+{
+    (void)plugin;
+
+    if (wassup_account)
+    {
+        if (wassup_account->spawn_timer)
+        {
+            weechat_unhook(wassup_account->spawn_timer);
+            wassup_account->spawn_timer = NULL;
+        }
+        wassup_ipc_close();
+        wassup_buffers_close_all(wassup_account);
+        free(wassup_account->name);
+        free(wassup_account->state);
+        free(wassup_account->me);
+        free(wassup_account);
+        wassup_account = NULL;
+    }
+    wassup_config_free();
+    return WEECHAT_RC_OK;
+}

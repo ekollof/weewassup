@@ -1,0 +1,285 @@
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// Message is one chat message as stored and as sent to the WeeChat plugin.
+type Message struct {
+	Chat       string `json:"chat"`
+	ChatName   string `json:"chat_name,omitempty"`
+	ID         string `json:"id"`
+	Sender     string `json:"sender"`
+	SenderName string `json:"sender_name,omitempty"`
+	TS         int64  `json:"ts"`
+	Text       string `json:"text"`
+	FromMe     bool   `json:"from_me"`
+	IsGroup    bool   `json:"is_group"`
+}
+
+// Chat is the persisted view of a conversation.
+type Chat struct {
+	JID    string `json:"jid"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Unread int    `json:"unread"`
+	LastTS int64  `json:"last_ts"`
+}
+
+// Store keeps local message history. WhatsApp does not provide an API to
+// re-download arbitrary old chat history, so this database (fed by history
+// sync and live events) is the history source.
+type Store struct {
+	db *sql.DB
+	mu sync.Mutex
+}
+
+func OpenStore(path string) (*Store, error) {
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", path)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	_, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS chats (
+    jid     TEXT PRIMARY KEY,
+    name    TEXT NOT NULL DEFAULT '',
+    kind    TEXT NOT NULL DEFAULT 'dm',
+    unread  INTEGER NOT NULL DEFAULT 0,
+    last_ts INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS messages (
+    chat        TEXT NOT NULL,
+    id          TEXT NOT NULL,
+    sender      TEXT NOT NULL DEFAULT '',
+    sender_name TEXT NOT NULL DEFAULT '',
+    ts          INTEGER NOT NULL DEFAULT 0,
+    text        TEXT NOT NULL DEFAULT '',
+    from_me     INTEGER NOT NULL DEFAULT 0,
+    is_group    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat, id)
+);
+CREATE INDEX IF NOT EXISTS messages_chat_ts ON messages(chat, ts);
+CREATE INDEX IF NOT EXISTS chats_last_ts ON chats(last_ts);
+`)
+	return err
+}
+
+// InsertMessage stores one message. It returns false when the message was
+// already known, which also deduplicates history sync vs. live echoes.
+func (s *Store) InsertMessage(m Message) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.insertMessageTx(s.db, m)
+}
+
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func (s *Store) insertMessageTx(ex execer, m Message) (bool, error) {
+	res, err := ex.Exec(`
+INSERT OR IGNORE INTO messages
+    (chat, id, sender, sender_name, ts, text, from_me, is_group)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.Chat, m.ID, m.Sender, m.SenderName, m.TS, m.Text, boolInt(m.FromMe), boolInt(m.IsGroup))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+	kind := "dm"
+	if m.IsGroup {
+		kind = "group"
+	}
+	_, err = ex.Exec(`
+INSERT INTO chats (jid, name, kind, unread, last_ts) VALUES (?, ?, ?, 0, ?)
+ON CONFLICT(jid) DO UPDATE SET
+    name = CASE WHEN excluded.name <> '' AND instr(excluded.name, '@') = 0
+                THEN excluded.name ELSE chats.name END,
+    kind = excluded.kind,
+    last_ts = MAX(chats.last_ts, excluded.last_ts)`,
+		m.Chat, m.ChatName, kind, m.TS)
+	return true, err
+}
+
+// InsertBatch writes history-sync messages in one transaction.
+func (s *Store) InsertBatch(msgs []Message) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	inserted := 0
+	for _, m := range msgs {
+		ok, err := s.insertMessageTx(tx, m)
+		if err != nil {
+			tx.Rollback()
+			return inserted, err
+		}
+		if ok {
+			inserted++
+		}
+	}
+	return inserted, tx.Commit()
+}
+
+func (s *Store) UpsertChat(c Chat) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`
+INSERT INTO chats (jid, name, kind, unread, last_ts) VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(jid) DO UPDATE SET
+    name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE chats.name END,
+    kind = CASE WHEN excluded.kind <> '' THEN excluded.kind ELSE chats.kind END,
+    unread = MAX(chats.unread, excluded.unread),
+    last_ts = MAX(chats.last_ts, excluded.last_ts)`,
+		c.JID, c.Name, c.Kind, c.Unread, c.LastTS)
+	return err
+}
+
+func (s *Store) AddUnread(jid string, n int) error {
+	if n <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE chats SET unread = unread + ? WHERE jid = ?`, n, jid)
+	return err
+}
+
+func (s *Store) ClearUnread(jid string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE chats SET unread = 0 WHERE jid = ?`, jid)
+	return err
+}
+
+func (s *Store) ListChats(limit int) ([]Chat, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 500
+	}
+	rows, err := s.db.Query(`
+SELECT jid, name, kind, unread, last_ts FROM chats
+ORDER BY last_ts DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Chat
+	for rows.Next() {
+		var c Chat
+		if err := rows.Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Chat(jid string) (Chat, error) {
+	var c Chat
+	err := s.db.QueryRow(`SELECT jid, name, kind, unread, last_ts FROM chats WHERE jid = ?`, jid).
+		Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS)
+	if err == sql.ErrNoRows {
+		return c, nil
+	}
+	return c, err
+}
+
+func (s *Store) SetChatName(jid, name string) error {
+	if name == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE chats SET name = ? WHERE jid = ? AND name <> ?`, name, jid, name)
+	return err
+}
+
+// Messages returns up to limit messages for chat, oldest first. When before
+// is non-zero only messages with ts < before are returned.
+func (s *Store) Messages(chat string, limit int, before int64) ([]Message, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 50
+	}
+	q := `SELECT chat, id, sender, sender_name, ts, text, from_me, is_group
+	      FROM messages WHERE chat = ?`
+	args := []any{chat}
+	if before > 0 {
+		q += ` AND ts < ?`
+		args = append(args, before)
+	}
+	q += ` ORDER BY ts DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		var fromMe, isGroup int
+		if err := rows.Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS,
+			&m.Text, &fromMe, &isGroup); err != nil {
+			return nil, err
+		}
+		m.FromMe = fromMe != 0
+		m.IsGroup = isGroup != 0
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Query was newest-first; callers print chronologically.
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
+func (s *Store) Stats() (chats int, messages int) {
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM chats`).Scan(&chats)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&messages)
+	return
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
+}

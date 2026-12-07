@@ -1,0 +1,225 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"log"
+	"net"
+	"sync"
+	"time"
+)
+
+type request struct {
+	ID        int64  `json:"id"`
+	Cmd       string `json:"cmd"`
+	Chat      string `json:"chat,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Phone     string `json:"phone,omitempty"`
+	MessageID string `json:"message_id,omitempty"`
+	Sender    string `json:"sender,omitempty"`
+	TS        int64  `json:"ts,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Before    int64  `json:"before,omitempty"`
+}
+
+type Response struct {
+	ID            int64     `json:"id"`
+	Cmd           string    `json:"cmd"`
+	OK            bool      `json:"ok"`
+	Error         string    `json:"error,omitempty"`
+	State         string    `json:"state,omitempty"`
+	Me            string    `json:"me,omitempty"`
+	Chat          string    `json:"chat,omitempty"`
+	Version       string    `json:"version,omitempty"`
+	Chats         []Chat    `json:"chats,omitempty"`
+	Messages      []Message `json:"messages,omitempty"`
+	ChatsCount    int       `json:"chats_count,omitempty"`
+	MessagesCount int       `json:"messages_count,omitempty"`
+}
+
+type eventStatus struct {
+	Event  string `json:"event"`
+	State  string `json:"state"`
+	Me     string `json:"me,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type eventQR struct {
+	Event   string   `json:"event"`
+	Lines   []string `json:"lines"`
+	Expires int      `json:"expires,omitempty"`
+}
+
+type eventPairCode struct {
+	Event string `json:"event"`
+	Code  string `json:"code"`
+}
+
+type eventChat struct {
+	Event string `json:"event"`
+	Chat
+}
+
+type eventMessage struct {
+	Event string `json:"event"`
+	Message
+}
+
+type eventHistory struct {
+	Event    string    `json:"event"`
+	Chat     string    `json:"chat"`
+	Messages []Message `json:"messages"`
+}
+
+type eventError struct {
+	Event   string `json:"event"`
+	Message string `json:"message"`
+}
+
+type eventSync struct {
+	Event    string `json:"event"`
+	Chats    int    `json:"chats"`
+	Messages int    `json:"messages"`
+}
+
+type wsClient struct {
+	app  *App
+	conn net.Conn
+	out  chan []byte
+	done chan struct{}
+	once sync.Once
+}
+
+func newWSClient(app *App, conn net.Conn) *wsClient {
+	return &wsClient{
+		app:  app,
+		conn: conn,
+		out:  make(chan []byte, 512),
+		done: make(chan struct{}),
+	}
+}
+
+func (c *wsClient) close() {
+	c.once.Do(func() {
+		close(c.done)
+		_ = c.conn.Close()
+	})
+}
+
+func (c *wsClient) writeJSON(v any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		log.Printf("encode: %v", err)
+		return
+	}
+	select {
+	case c.out <- buf.Bytes():
+	case <-c.done:
+	default:
+		// The plugin is not draining; drop the connection rather than
+		// silently losing chat messages.
+		log.Printf("client send queue full, closing")
+		c.close()
+	}
+}
+
+func (c *wsClient) writer() {
+	for {
+		select {
+		case <-c.done:
+			return
+		case b := <-c.out:
+			_ = c.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			if _, err := c.conn.Write(b); err != nil {
+				c.close()
+				return
+			}
+		}
+	}
+}
+
+func (c *wsClient) reader() {
+	defer c.close()
+	sc := bufio.NewScanner(c.conn)
+	sc.Buffer(make([]byte, 64*1024), 8<<20)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var req request
+		if err := json.Unmarshal(line, &req); err != nil {
+			c.writeJSON(Response{OK: false, Cmd: "parse", Error: "invalid JSON"})
+			continue
+		}
+		go c.app.handle(c, req)
+	}
+}
+
+type hub struct {
+	mu      sync.Mutex
+	clients map[*wsClient]struct{}
+}
+
+func newHub() *hub {
+	return &hub{clients: make(map[*wsClient]struct{})}
+}
+
+func (h *hub) add(c *wsClient) {
+	h.mu.Lock()
+	h.clients[c] = struct{}{}
+	h.mu.Unlock()
+	go c.writer()
+	go func() {
+		c.reader()
+		h.remove(c)
+	}()
+}
+
+func (h *hub) remove(c *wsClient) {
+	h.mu.Lock()
+	delete(h.clients, c)
+	h.mu.Unlock()
+	c.close()
+}
+
+func (h *hub) broadcast(v any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		log.Printf("encode event: %v", err)
+		return
+	}
+	line := buf.Bytes()
+	h.mu.Lock()
+	clients := make([]*wsClient, 0, len(h.clients))
+	for c := range h.clients {
+		clients = append(clients, c)
+	}
+	h.mu.Unlock()
+	for _, c := range clients {
+		select {
+		case c.out <- line:
+		case <-c.done:
+		default:
+			log.Printf("client send queue full, closing")
+			c.close()
+		}
+	}
+}
+
+func (h *hub) shutdown() {
+	h.mu.Lock()
+	clients := make([]*wsClient, 0, len(h.clients))
+	for c := range h.clients {
+		clients = append(clients, c)
+	}
+	h.mu.Unlock()
+	for _, c := range clients {
+		c.close()
+	}
+}

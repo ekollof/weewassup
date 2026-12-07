@@ -1,0 +1,650 @@
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <json-c/json.h>
+#include <weechat/weechat-plugin.h>
+
+#include "weewassup.h"
+
+static struct t_gui_buffer *wassup_chat_buffer_create(struct t_wassup_chat *chat);
+static int wassup_chat_input_cb(const void *pointer, void *data,
+                                struct t_gui_buffer *buffer,
+                                const char *input);
+static int wassup_chat_close_cb(const void *pointer, void *data,
+                                struct t_gui_buffer *buffer);
+static int wassup_buffer_switch_cb(const void *pointer, void *data,
+                                   const char *signal, const char *type_data,
+                                   void *signal_data);
+
+static const char *
+wassup_chat_display_name(struct t_wassup_chat *chat)
+{
+    if (!chat)
+        return "";
+    if (chat->name && chat->name[0])
+        return chat->name;
+    return chat->jid ? chat->jid : "";
+}
+
+static const char *
+wassup_jstr(struct json_object *obj, const char *key)
+{
+    struct json_object *value = NULL;
+
+    if (!obj || !key)
+        return NULL;
+    if (!json_object_object_get_ex(obj, key, &value))
+        return NULL;
+    if (json_object_is_type(value, json_type_string))
+        return json_object_get_string(value);
+    return NULL;
+}
+
+static long long
+wassup_jll(struct json_object *obj, const char *key, long long def)
+{
+    struct json_object *value = NULL;
+
+    if (!obj || !key)
+        return def;
+    if (!json_object_object_get_ex(obj, key, &value))
+        return def;
+    if (!json_object_is_type(value, json_type_int))
+        return def;
+    return (long long)json_object_get_int64(value);
+}
+
+static int
+wassup_jbool(struct json_object *obj, const char *key)
+{
+    struct json_object *value = NULL;
+
+    if (!obj || !key)
+        return 0;
+    if (!json_object_object_get_ex(obj, key, &value))
+        return 0;
+    return json_object_get_boolean(value) ? 1 : 0;
+}
+
+static void
+wassup_sanitize_ident(char *s, size_t size)
+{
+    size_t i;
+
+    if (!s || size == 0)
+        return;
+    for (i = 0; s[i] && i + 1 < size; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (isalnum(c) || c == '-' || c == '_' || c >= 0x80)
+            continue;
+        s[i] = '_';
+    }
+    s[i] = '\0';
+    if (!s[0])
+        snprintf(s, size, "chat");
+}
+
+static void
+wassup_sanitize_nick(char *s)
+{
+    if (!s)
+        return;
+    for (; *s; s++)
+    {
+        if (*s == '\t' || *s == '\n' || *s == '\r' || (unsigned char)*s < 32)
+            *s = ' ';
+    }
+}
+
+static struct t_wassup_chat *
+wassup_chat_alloc(struct t_wassup_account *account, const char *jid,
+                  const char *name, const char *kind)
+{
+    struct t_wassup_chat *chat;
+
+    chat = calloc(1, sizeof(*chat));
+    if (!chat)
+        return NULL;
+    chat->jid = strdup(jid ? jid : "");
+    chat->name = strdup(name ? name : "");
+    chat->kind = strdup((kind && kind[0]) ? kind : "dm");
+    if (!chat->jid || !chat->name || !chat->kind)
+    {
+        free(chat->jid);
+        free(chat->name);
+        free(chat->kind);
+        free(chat);
+        return NULL;
+    }
+    chat->account = account;
+    chat->next_chat = account->chats;
+    if (account->chats)
+        account->chats->prev_chat = chat;
+    account->chats = chat;
+    return chat;
+}
+
+struct t_wassup_chat *
+wassup_chat_search(struct t_wassup_account *account, const char *jid)
+{
+    struct t_wassup_chat *chat;
+
+    if (!account || !jid)
+        return NULL;
+    for (chat = account->chats; chat; chat = chat->next_chat)
+    {
+        if (chat->jid && strcmp(chat->jid, jid) == 0)
+            return chat;
+    }
+    return NULL;
+}
+
+struct t_wassup_chat *
+wassup_chat_ensure(struct t_wassup_account *account, const char *jid,
+                   const char *name, const char *kind, int create_buffer)
+{
+    struct t_wassup_chat *chat;
+
+    if (!account || !jid || !jid[0])
+        return NULL;
+    chat = wassup_chat_search(account, jid);
+    if (!chat)
+        chat = wassup_chat_alloc(account, jid, name, kind);
+    if (!chat)
+        return NULL;
+    if (name && name[0] && (!chat->name || strcmp(chat->name, name) != 0))
+    {
+        char *copy = strdup(name);
+        if (copy)
+        {
+            free(chat->name);
+            chat->name = copy;
+        }
+    }
+    if (kind && kind[0] && (!chat->kind || strcmp(chat->kind, kind) != 0))
+    {
+        char *copy = strdup(kind);
+        if (copy)
+        {
+            free(chat->kind);
+            chat->kind = copy;
+        }
+    }
+    if (create_buffer && !chat->buffer)
+        wassup_chat_buffer_create(chat);
+    return chat;
+}
+
+static int
+wassup_buffer_name_taken(const char *name)
+{
+    char full[256];
+
+    snprintf(full, sizeof(full), "%s.%s", WEEWASSUP_PLUGIN_NAME, name);
+    return weechat_buffer_search("==", full) != NULL;
+}
+
+static struct t_gui_buffer *
+wassup_chat_buffer_create(struct t_wassup_chat *chat)
+{
+    char slug[96];
+    char name[192];
+    char full[256];
+    char short_name[96];
+    int suffix = 1;
+    struct t_gui_buffer *buffer;
+
+    if (!chat || chat->buffer)
+        return chat ? chat->buffer : NULL;
+
+    snprintf(slug, sizeof(slug), "%s", wassup_chat_display_name(chat));
+    wassup_sanitize_ident(slug, sizeof(slug));
+    snprintf(name, sizeof(name), "default.%s", slug);
+    while (wassup_buffer_name_taken(name) && suffix < 1000)
+    {
+        suffix++;
+        snprintf(name, sizeof(name), "default.%s-%d", slug, suffix);
+    }
+
+    buffer = weechat_buffer_new(name,
+                                &wassup_chat_input_cb, chat, NULL,
+                                &wassup_chat_close_cb, chat, NULL);
+    if (!buffer)
+    {
+        wassup_error("failed to create buffer %s", name);
+        return NULL;
+    }
+
+    snprintf(full, sizeof(full), "%s.%s", WEEWASSUP_PLUGIN_NAME, name);
+    snprintf(short_name, sizeof(short_name), "%s", wassup_chat_display_name(chat));
+    if (strlen(short_name) > 32)
+        short_name[32] = '\0';
+
+    weechat_buffer_set(buffer, "localvar_set_type",
+                       (chat->kind && strcmp(chat->kind, "group") == 0)
+                           ? "channel" : "private");
+    weechat_buffer_set(buffer, "localvar_set_server", "default");
+    weechat_buffer_set(buffer, "localvar_set_channel",
+                       wassup_chat_display_name(chat));
+    weechat_buffer_set(buffer, "localvar_set_wassup_jid", chat->jid);
+    weechat_buffer_set(buffer, "localvar_set_wassup_kind",
+                       chat->kind ? chat->kind : "dm");
+    weechat_buffer_set(buffer, "localvar_set_wassup_account", "default");
+    weechat_buffer_set(buffer, "short_name", short_name);
+    weechat_buffer_set(buffer, "title", wassup_chat_display_name(chat));
+    weechat_buffer_set(buffer, "nicklist", "0");
+
+    chat->buffer = buffer;
+    return buffer;
+}
+
+static void
+wassup_chat_set_title(struct t_wassup_chat *chat)
+{
+    char title[192];
+
+    if (!chat || !chat->buffer)
+        return;
+    if (chat->unread > 0)
+        snprintf(title, sizeof(title), "%s (%d new)",
+                 wassup_chat_display_name(chat), chat->unread);
+    else
+        snprintf(title, sizeof(title), "%s", wassup_chat_display_name(chat));
+    weechat_buffer_set(chat->buffer, "title", title);
+}
+
+void
+wassup_chat_update(struct t_wassup_account *account, const char *jid,
+                   const char *name, const char *kind, int unread,
+                   long long last_ts)
+{
+    struct t_wassup_chat *chat;
+
+    chat = wassup_chat_ensure(account, jid, name, kind, 0);
+    if (!chat)
+        return;
+    if (unread >= 0)
+        chat->unread = unread;
+    if (last_ts > chat->last_ts)
+        chat->last_ts = last_ts;
+    wassup_chat_set_title(chat);
+}
+
+void
+wassup_chat_send_text(struct t_wassup_chat *chat, const char *text)
+{
+    struct json_object *request;
+
+    if (!chat || !text || !text[0])
+        return;
+    if (!chat->account || !chat->account->state ||
+        strcmp(chat->account->state, "connected") != 0)
+    {
+        wassup_error("not connected to WhatsApp");
+        return;
+    }
+    request = wassup_request_new(chat->account, "send");
+    if (!request)
+        return;
+    json_object_object_add(request, "chat", json_object_new_string(chat->jid));
+    json_object_object_add(request, "text", json_object_new_string(text));
+    if (wassup_request_send(chat->account, request) != 0)
+        wassup_error("failed to send message");
+}
+
+void
+wassup_chat_request_history(struct t_wassup_chat *chat, int limit)
+{
+    struct json_object *request;
+    int count;
+
+    if (!chat || chat->history_pending)
+        return;
+    count = limit > 0 ? limit : weechat_config_integer(wassup_config.look_history_count);
+    if (count <= 0)
+        count = 100;
+    request = wassup_request_new(chat->account, "history");
+    if (!request)
+        return;
+    json_object_object_add(request, "chat", json_object_new_string(chat->jid));
+    json_object_object_add(request, "limit", json_object_new_int(count));
+    chat->history_pending = 1;
+    if (wassup_request_send(chat->account, request) != 0)
+        chat->history_pending = 0;
+}
+
+void
+wassup_chat_send_read(struct t_wassup_chat *chat)
+{
+    struct json_object *request;
+
+    if (!chat || !chat->last_in_id || !chat->last_in_id[0] ||
+        chat->last_in_ts <= 0)
+        return;
+    if (!weechat_config_boolean(wassup_config.look_read_on_focus))
+        return;
+    if (!chat->account || !chat->account->state ||
+        strcmp(chat->account->state, "connected") != 0)
+        return;
+
+    request = wassup_request_new(chat->account, "read");
+    if (!request)
+        return;
+    json_object_object_add(request, "chat", json_object_new_string(chat->jid));
+    json_object_object_add(request, "message_id",
+                           json_object_new_string(chat->last_in_id));
+    if (chat->last_in_sender && chat->last_in_sender[0])
+        json_object_object_add(request, "sender",
+                               json_object_new_string(chat->last_in_sender));
+    json_object_object_add(request, "ts",
+                           json_object_new_int64((int64_t)chat->last_in_ts));
+    if (wassup_request_send(chat->account, request) != 0)
+        return;
+    chat->unread = 0;
+    wassup_chat_set_title(chat);
+}
+
+static const char *
+wassup_color_option(struct t_config_option *option, const char *fallback)
+{
+    const char *value = option ? weechat_config_string(option) : NULL;
+
+    if (!value || !value[0])
+        value = fallback;
+    return weechat_color(value);
+}
+
+/* WhatsApp text is remote input: never let it smuggle WeeChat color codes or
+ * line breaks that could forge a prefix. */
+static char *
+wassup_clean_text(const char *text)
+{
+    size_t len, i;
+    char *out;
+
+    if (!text)
+        return NULL;
+    len = strlen(text);
+    out = malloc(len + 1);
+    if (!out)
+        return NULL;
+    for (i = 0; i < len; i++)
+    {
+        unsigned char c = (unsigned char)text[i];
+        if (c < 32 || c == 127)
+            out[i] = ' ';
+        else
+            out[i] = text[i];
+    }
+    out[len] = '\0';
+    return out;
+}
+
+void
+wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
+                  const char *sender_name, const char *text, int history)
+{
+    char nick[128];
+    char tags[256];
+    char *clean;
+    const char *body;
+    const char *color;
+    const char *reset;
+    int focused;
+
+    if (!chat || !text)
+        return;
+    if (!chat->buffer)
+        wassup_chat_buffer_create(chat);
+    if (!chat->buffer)
+        return;
+
+    snprintf(nick, sizeof(nick), "%s",
+             from_me ? "me" : ((sender_name && sender_name[0])
+                                   ? sender_name : "unknown"));
+    wassup_sanitize_nick(nick);
+
+    if (from_me)
+        color = wassup_color_option(wassup_config.look_color_self, "green");
+    else
+        color = wassup_color_option(wassup_config.look_color_nick, "cyan");
+    reset = weechat_color("reset");
+
+    tags[0] = '\0';
+    if (history)
+    {
+        snprintf(tags, sizeof(tags),
+                 "no_highlight,no_notify,logger_backlog,wassup_history");
+    }
+    else if (from_me)
+    {
+        snprintf(tags, sizeof(tags), "self_msg,no_highlight,no_notify");
+    }
+    else
+    {
+        snprintf(tags, sizeof(tags), "notify_message,no_highlight");
+    }
+
+    if (ts <= 0)
+        ts = (long long)time(NULL);
+
+    clean = wassup_clean_text(text);
+    body = clean ? clean : text;
+    weechat_printf_date_tags(chat->buffer, (time_t)ts, tags,
+                             "%s%s%s\t%s", color, nick, reset, body);
+    free(clean);
+
+    if (ts > chat->last_ts)
+        chat->last_ts = ts;
+
+    if (!from_me && !history)
+    {
+        chat->last_in_ts = ts;
+        focused = (weechat_current_buffer() == chat->buffer);
+        if (!focused)
+        {
+            chat->unread++;
+            wassup_chat_set_title(chat);
+        }
+    }
+}
+
+void
+wassup_chat_print_history(struct t_wassup_chat *chat,
+                          struct json_object *messages)
+{
+    int count = 0;
+    size_t i;
+    size_t size;
+
+    if (!chat)
+        return;
+    chat->history_pending = 0;
+    chat->history_loaded = 1;
+    if (!messages || !json_object_is_type(messages, json_type_array))
+    {
+        if (chat->buffer)
+            weechat_printf(chat->buffer, "%sno local history for %s",
+                           weechat_prefix("network"),
+                           wassup_chat_display_name(chat));
+        return;
+    }
+    size = json_object_array_length(messages);
+    for (i = 0; i < size; i++)
+    {
+        struct json_object *m = json_object_array_get_idx(messages, i);
+        const char *text = wassup_jstr(m, "text");
+        const char *sender_name = wassup_jstr(m, "sender_name");
+        const char *id = wassup_jstr(m, "id");
+        const char *sender = wassup_jstr(m, "sender");
+        long long ts = wassup_jll(m, "ts", 0);
+        int from_me = wassup_jbool(m, "from_me");
+
+        if (!text || !text[0])
+            continue;
+        wassup_chat_print(chat, ts, from_me, sender_name, text, 1);
+        if (!from_me && id)
+        {
+            free(chat->last_in_id);
+            chat->last_in_id = strdup(id);
+            free(chat->last_in_sender);
+            chat->last_in_sender = sender ? strdup(sender) : NULL;
+            chat->last_in_ts = ts;
+            chat->history_loaded = 1;
+        }
+        count++;
+    }
+    if (chat->buffer)
+        weechat_printf_date_tags(chat->buffer, 0,
+                                 "no_highlight,no_notify,logger_backlog",
+                                 "%s-- %d message%s from local history --",
+                                 weechat_color("darkgray"), count,
+                                 count == 1 ? "" : "s");
+    if (chat->buffer && weechat_current_buffer() == chat->buffer)
+        wassup_chat_send_read(chat);
+}
+
+static int
+wassup_chat_input_cb(const void *pointer, void *data,
+                     struct t_gui_buffer *buffer, const char *input)
+{
+    struct t_wassup_chat *chat = (struct t_wassup_chat *)data;
+
+    (void)pointer;
+    (void)buffer;
+    if (chat && input && input[0])
+        wassup_chat_send_text(chat, input);
+    return WEECHAT_RC_OK;
+}
+
+static int
+wassup_chat_close_cb(const void *pointer, void *data,
+                     struct t_gui_buffer *buffer)
+{
+    struct t_wassup_chat *chat = (struct t_wassup_chat *)data;
+
+    (void)pointer;
+    (void)buffer;
+    if (chat)
+        chat->buffer = NULL;
+    return WEECHAT_RC_OK;
+}
+
+static int
+wassup_buffer_switch_cb(const void *pointer, void *data,
+                        const char *signal, const char *type_data,
+                        void *signal_data)
+{
+    struct t_gui_buffer *buffer = (struct t_gui_buffer *)signal_data;
+    struct t_wassup_chat *chat;
+
+    (void)pointer;
+    (void)data;
+    (void)signal;
+    (void)type_data;
+
+    chat = wassup_chat_from_buffer(buffer);
+    if (!chat)
+        return WEECHAT_RC_OK;
+
+    if (chat->unread > 0)
+        wassup_chat_set_title(chat);
+    if (!chat->history_loaded && !chat->history_pending)
+    {
+        wassup_chat_request_history(chat, 0);
+    }
+    wassup_chat_send_read(chat);
+    return WEECHAT_RC_OK;
+}
+
+struct t_wassup_chat *
+wassup_chat_from_buffer(struct t_gui_buffer *buffer)
+{
+    const char *jid;
+
+    if (!buffer)
+        return NULL;
+    jid = weechat_buffer_get_string(buffer, "localvar_wassup_jid");
+    if (!jid || !jid[0])
+        return NULL;
+    return wassup_chat_search(wassup_account, jid);
+}
+
+int
+wassup_is_chat_buffer(struct t_gui_buffer *buffer)
+{
+    const char *jid;
+
+    if (!buffer)
+        return 0;
+    jid = weechat_buffer_get_string(buffer, "localvar_wassup_jid");
+    return (jid && jid[0]) ? 1 : 0;
+}
+
+struct t_gui_buffer *
+wassup_server_buffer_create(struct t_wassup_account *account)
+{
+    struct t_gui_buffer *buffer;
+
+    if (!account)
+        return NULL;
+    if (account->server_buffer)
+        return account->server_buffer;
+
+    buffer = weechat_buffer_new("server.default", NULL, NULL, NULL, NULL,
+                                NULL, NULL);
+    if (!buffer)
+    {
+        wassup_error("failed to create server buffer");
+        return NULL;
+    }
+    weechat_buffer_set(buffer, "localvar_set_type", "server");
+    weechat_buffer_set(buffer, "localvar_set_server", "default");
+    weechat_buffer_set(buffer, "localvar_set_wassup_account", "default");
+    weechat_buffer_set(buffer, "short_name", "wa");
+    weechat_buffer_set(buffer, "title", "WhatsApp");
+    weechat_buffer_set(buffer, "nicklist", "0");
+    account->server_buffer = buffer;
+    return buffer;
+}
+
+void
+wassup_buffers_close_all(struct t_wassup_account *account)
+{
+    struct t_wassup_chat *chat, *next;
+
+    if (!account)
+        return;
+    for (chat = account->chats; chat; chat = next)
+    {
+        next = chat->next_chat;
+        if (chat->buffer)
+        {
+            weechat_buffer_close(chat->buffer);
+            chat->buffer = NULL;
+        }
+        free(chat->jid);
+        free(chat->name);
+        free(chat->kind);
+        free(chat->last_in_id);
+        free(chat->last_in_sender);
+        free(chat);
+    }
+    account->chats = NULL;
+    if (account->server_buffer)
+    {
+        weechat_buffer_close(account->server_buffer);
+        account->server_buffer = NULL;
+    }
+}
+
+void
+wassup_chat_hook_switch(void)
+{
+    weechat_hook_signal("buffer_switch",
+                        &wassup_buffer_switch_cb, NULL, NULL);
+}

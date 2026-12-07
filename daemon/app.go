@@ -1,0 +1,356 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store/sqlstore"
+	waLog "go.mau.fi/whatsmeow/util/log"
+	_ "modernc.org/sqlite"
+)
+
+type App struct {
+	socketPath string
+	stateDir   string
+	mock       bool
+
+	hub   *hub
+	store *Store
+
+	container *sqlstore.Container
+	cli       *whatsmeow.Client
+	cliMu     sync.Mutex // serializes connect / pair / logout
+
+	mu        sync.Mutex
+	state     string
+	me        string
+	qrCancel  context.CancelFunc
+	groupName map[string]string
+	groupBusy map[string]bool
+
+	listener net.Listener
+	closed   chan struct{}
+	closeOne sync.Once
+}
+
+func NewApp(socketPath, stateDir string, mock bool) (*App, error) {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create state dir: %w", err)
+	}
+	st, err := OpenStore(filepath.Join(stateDir, "history.db"))
+	if err != nil {
+		return nil, fmt.Errorf("open history store: %w", err)
+	}
+	a := &App{
+		socketPath: socketPath,
+		stateDir:   stateDir,
+		mock:       mock,
+		hub:        newHub(),
+		store:      st,
+		state:      "idle",
+		groupName:  make(map[string]string),
+		groupBusy:  make(map[string]bool),
+		closed:     make(chan struct{}),
+	}
+	if mock {
+		a.state = "connected"
+		a.me = "mock@s.whatsapp.net"
+		if err := a.seedMock(); err != nil {
+			st.Close()
+			return nil, err
+		}
+		return a, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)",
+		filepath.Join(stateDir, "store.db"))
+	container, err := sqlstore.New(ctx, "sqlite3", dsn, waLog.Noop)
+	if err != nil {
+		st.Close()
+		return nil, fmt.Errorf("open WhatsApp store: %w", err)
+	}
+	a.container = container
+	if err := a.buildClient(ctx); err != nil {
+		container.Close()
+		st.Close()
+		return nil, err
+	}
+	return a, nil
+}
+
+func (a *App) buildClient(ctx context.Context) error {
+	device, err := a.container.GetFirstDevice(ctx)
+	if err != nil {
+		return fmt.Errorf("load device: %w", err)
+	}
+	cli := whatsmeow.NewClient(device, waLog.Noop)
+	cli.AddEventHandler(a.handleEvent)
+	a.cli = cli
+	return nil
+}
+
+func defaultSocketPath(stateDir string) string {
+	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" {
+		return filepath.Join(rt, "weewassup", "weewassup.sock")
+	}
+	return filepath.Join(stateDir, "weewassup.sock")
+}
+
+func defaultStateDir() string {
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+		return filepath.Join(xdg, "weewassup")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(os.TempDir(), "weewassup")
+	}
+	return filepath.Join(home, ".local", "share", "weewassup")
+}
+
+func (a *App) Serve() error {
+	dir := filepath.Dir(a.socketPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create socket dir: %w", err)
+	}
+	if conn, err := net.DialTimeout("unix", a.socketPath, 300*time.Millisecond); err == nil {
+		conn.Close()
+		return fmt.Errorf("another weewassupd is already listening on %s", a.socketPath)
+	}
+	_ = os.Remove(a.socketPath)
+	ln, err := net.Listen("unix", a.socketPath)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	if err := os.Chmod(a.socketPath, 0o600); err != nil {
+		ln.Close()
+		return fmt.Errorf("chmod socket: %w", err)
+	}
+	a.listener = ln
+	log.Printf("listening on %s", a.socketPath)
+
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			select {
+			case <-a.closed:
+				return nil
+			default:
+			}
+			if ne, ok := err.(net.Error); ok && ne.Temporary() {
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+			return err
+		}
+		log.Printf("plugin connected from %s", conn.RemoteAddr())
+		a.hub.add(newWSClient(a, conn))
+	}
+}
+
+func (a *App) Shutdown() {
+	a.closeOne.Do(func() {
+		log.Printf("shutting down")
+		close(a.closed)
+		if a.listener != nil {
+			_ = a.listener.Close()
+		}
+		a.hub.shutdown()
+		a.cancelQR()
+		a.cliMu.Lock()
+		if a.cli != nil {
+			a.cli.Disconnect()
+		}
+		a.cliMu.Unlock()
+		if a.container != nil {
+			_ = a.container.Close()
+		}
+		if a.store != nil {
+			_ = a.store.Close()
+		}
+		_ = os.Remove(a.socketPath)
+	})
+}
+
+func (a *App) cancelQR() {
+	a.mu.Lock()
+	cancel := a.qrCancel
+	a.qrCancel = nil
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *App) State() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.state
+}
+
+func (a *App) selfJID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.me
+}
+
+func (a *App) setState(state, me, reason string) {
+	a.mu.Lock()
+	if me == "" && state == a.state {
+		a.mu.Unlock()
+		return
+	}
+	a.state = state
+	if me != "" {
+		a.me = me
+	} else {
+		me = a.me
+	}
+	a.mu.Unlock()
+	a.hub.broadcast(eventStatus{Event: "status", State: state, Me: me, Reason: reason})
+}
+
+func (a *App) handle(c *wsClient, req request) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	resp := Response{ID: req.ID, Cmd: req.Cmd, OK: true}
+	var err error
+	switch req.Cmd {
+	case "login":
+		err = a.Login(ctx)
+		resp.State = a.State()
+		resp.Me = a.selfJID()
+	case "reconnect":
+		err = a.Reconnect(ctx)
+		resp.State = a.State()
+		resp.Me = a.selfJID()
+	case "logout":
+		err = a.Logout(ctx)
+		resp.State = a.State()
+	case "disconnect":
+		a.Disconnect()
+		resp.State = a.State()
+	case "pair":
+		err = a.Pair(ctx, req.Phone)
+		resp.State = a.State()
+	case "status":
+		resp.State = a.State()
+		resp.Me = a.selfJID()
+		resp.ChatsCount, resp.MessagesCount = a.store.Stats()
+	case "chats":
+		resp.Chats, err = a.store.ListChats(500)
+	case "history":
+		resp.Chat = req.Chat
+		resp.Messages, err = a.history(req.Chat, req.Limit, req.Before)
+	case "send":
+		err = a.Send(ctx, req.Chat, req.Text)
+	case "read":
+		err = a.Read(ctx, req.Chat, req.MessageID, req.Sender, req.TS)
+	case "version":
+		resp.Version = version
+	case "ping":
+	case "quit":
+		c.writeJSON(resp)
+		time.AfterFunc(150*time.Millisecond, a.Shutdown)
+		return
+	default:
+		err = fmt.Errorf("unknown command %q", req.Cmd)
+	}
+	if err != nil {
+		resp.OK = false
+		resp.Error = err.Error()
+		log.Printf("%s: %v", req.Cmd, err)
+	}
+	c.writeJSON(resp)
+}
+
+func (a *App) history(chat string, limit int, before int64) ([]Message, error) {
+	if chat == "" {
+		return nil, fmt.Errorf("no chat given")
+	}
+	return a.store.Messages(chat, limit, before)
+}
+
+func (a *App) Disconnect() {
+	a.cancelQR()
+	a.cliMu.Lock()
+	if a.cli != nil {
+		a.cli.Disconnect()
+	}
+	a.cliMu.Unlock()
+	a.setState("disconnected", "", "")
+}
+
+func (a *App) chatName(jid, fallback string) string {
+	a.mu.Lock()
+	name := a.groupName[jid]
+	a.mu.Unlock()
+	if name != "" {
+		return name
+	}
+	if fallback != "" {
+		return fallback
+	}
+	if c, _ := a.store.Chat(jid); c.Name != "" {
+		return c.Name
+	}
+	return jid
+}
+
+func (a *App) rememberGroup(jid, name string) {
+	if jid == "" || name == "" {
+		return
+	}
+	a.mu.Lock()
+	changed := a.groupName[jid] != name
+	a.groupName[jid] = name
+	a.mu.Unlock()
+	if changed {
+		_ = a.store.SetChatName(jid, name)
+		a.hub.broadcast(eventChat{Event: "chat", Chat: Chat{JID: jid, Name: name, Kind: "group"}})
+	}
+}
+
+// ensureGroup resolves a group name once in the background. It never blocks
+// the event handler.
+func (a *App) ensureGroup(jid string) {
+	if a.cli == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.groupName[jid] != "" || a.groupBusy[jid] {
+		a.mu.Unlock()
+		return
+	}
+	a.groupBusy[jid] = true
+	a.mu.Unlock()
+
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			delete(a.groupBusy, jid)
+			a.mu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		parsed, err := parseJID(jid)
+		if err != nil {
+			return
+		}
+		info, err := a.cli.GetGroupInfo(ctx, parsed)
+		if err != nil {
+			log.Printf("group info %s: %v", jid, err)
+			return
+		}
+		a.rememberGroup(jid, info.Name)
+	}()
+}

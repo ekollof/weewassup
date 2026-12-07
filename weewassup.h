@@ -1,0 +1,112 @@
+#ifndef WEEWASSUP_H
+#define WEEWASSUP_H
+
+#include <weechat/weechat-plugin.h>
+
+#define WEEWASSUP_VERSION "0.1.0"
+#define WEEWASSUP_PLUGIN_NAME "weewassup"
+
+struct json_object;
+struct t_wassup_chat;
+struct t_wassup_account;
+
+struct t_wassup_config
+{
+    struct t_config_file *file;
+    struct t_config_section *section_daemon;
+    struct t_config_section *section_look;
+
+    struct t_config_option *daemon_path;
+    struct t_config_option *daemon_socket;
+    struct t_config_option *daemon_state_dir;
+    struct t_config_option *daemon_auto_start;
+    struct t_config_option *daemon_auto_connect;
+
+    struct t_config_option *look_history_count;
+    struct t_config_option *look_debug;
+    struct t_config_option *look_read_on_focus;
+    struct t_config_option *look_color_nick;
+    struct t_config_option *look_color_self;
+    struct t_config_option *look_color_system;
+    struct t_config_option *look_color_error;
+};
+
+struct t_wassup_chat
+{
+    struct t_wassup_account *account;
+    char *jid;
+    char *name;
+    char *kind; /* "dm" or "group" */
+    struct t_gui_buffer *buffer;
+    char *last_in_id;
+    char *last_in_sender;
+    long long last_in_ts;
+    long long last_ts;
+    int unread;
+    int history_loaded;
+    int history_pending;
+    struct t_wassup_chat *next_chat;
+    struct t_wassup_chat *prev_chat;
+};
+
+struct t_wassup_account
+{
+    char *name;
+    char *state;
+    char *me;
+    struct t_gui_buffer *server_buffer;
+    struct t_wassup_chat *chats;
+    int next_request_id;
+    int pending_login;
+    int spawn_attempts;
+    struct t_hook *spawn_timer;
+};
+
+extern struct t_weechat_plugin *weechat_plugin;
+extern struct t_wassup_config wassup_config;
+extern struct t_wassup_account *wassup_account;
+
+/* weewassup.c */
+struct json_object *wassup_request_new(struct t_wassup_account *account,
+                                       const char *cmd);
+int wassup_request_send(struct t_wassup_account *account,
+                        struct json_object *request);
+void wassup_printf(const char *fmt, ...);
+void wassup_error(const char *fmt, ...);
+int wassup_handle_line(const char *line);
+void wassup_daemon_connect(int login);
+void wassup_daemon_disconnect_notice(void);
+void wassup_resolve_socket(char *out, size_t out_size);
+void wassup_resolve_state_dir(char *out, size_t out_size);
+
+/* wassup_ipc.c */
+int wassup_ipc_connect(const char *path);
+void wassup_ipc_close(void);
+int wassup_ipc_is_connected(void);
+int wassup_ipc_send_json(struct json_object *obj);
+
+/* wassup_chat.c */
+struct t_wassup_chat *wassup_chat_search(struct t_wassup_account *account,
+                                         const char *jid);
+struct t_wassup_chat *wassup_chat_ensure(struct t_wassup_account *account,
+                                         const char *jid,
+                                         const char *name,
+                                         const char *kind,
+                                         int create_buffer);
+void wassup_chat_update(struct t_wassup_account *account,
+                        const char *jid, const char *name, const char *kind,
+                        int unread, long long last_ts);
+void wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
+                       const char *sender_name, const char *text, int history);
+void wassup_chat_print_history(struct t_wassup_chat *chat,
+                               struct json_object *messages);
+void wassup_chat_request_history(struct t_wassup_chat *chat, int limit);
+void wassup_chat_send_read(struct t_wassup_chat *chat);
+void wassup_chat_hook_switch(void);
+void wassup_chat_send_text(struct t_wassup_chat *chat, const char *text);
+struct t_wassup_chat *wassup_chat_from_buffer(struct t_gui_buffer *buffer);
+struct t_gui_buffer *wassup_server_buffer_create(struct t_wassup_account *account);
+void wassup_buffers_close_all(struct t_wassup_account *account);
+int wassup_is_chat_buffer(struct t_gui_buffer *buffer);
+
+#endif /* WEEWASSUP_H */

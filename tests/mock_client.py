@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Integration test for the mock weewassupd protocol."""
+
+import json
+import socket
+import sys
+import time
+
+
+class Client:
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(5)
+        self.sock.connect(path)
+        self.file = self.sock.makefile("rb")
+        self.events = []
+        self.next_id = 0
+
+    def send(self, cmd, **fields):
+        self.next_id += 1
+        request = {"id": self.next_id, "cmd": cmd}
+        request.update(fields)
+        self.sock.sendall((json.dumps(request) + "\n").encode())
+        return self.next_id
+
+    def wait(self, request_id):
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            line = self.file.readline()
+            if not line:
+                raise AssertionError("daemon closed the socket")
+            obj = json.loads(line)
+            if obj.get("id") == request_id:
+                return obj
+            self.events.append(obj)
+        raise AssertionError(f"timeout waiting for response {request_id}")
+
+    def close(self):
+        self.file.close()
+        self.sock.close()
+
+
+def fail(message):
+    print(f"FAIL: {message}")
+    sys.exit(1)
+
+
+def main():
+    path = sys.argv[1]
+    c = Client(path)
+
+    rid = c.send("login")
+    resp = c.wait(rid)
+    assert resp["ok"], resp
+    assert resp["state"] == "connected", resp
+    if not any(e.get("event") == "status" and e.get("state") == "connected"
+               for e in c.events):
+        fail("no connected status event")
+    if sum(1 for e in c.events if e.get("event") == "chat") < 2:
+        fail("mock chats were not announced")
+
+    rid = c.send("chats")
+    resp = c.wait(rid)
+    assert resp["ok"] and len(resp["chats"]) >= 2, resp
+    dm = next(ch for ch in resp["chats"] if ch["kind"] == "dm")
+
+    rid = c.send("history", chat=dm["jid"], limit=10)
+    resp = c.wait(rid)
+    assert resp["ok"] and len(resp["messages"]) >= 3, resp
+    timestamps = [m["ts"] for m in resp["messages"]]
+    if timestamps != sorted(timestamps):
+        fail("history is not chronological")
+
+    rid = c.send("send", chat=dm["jid"], text="integration test")
+    resp = c.wait(rid)
+    assert resp["ok"], resp
+    if not any(e.get("event") == "message" and
+               e.get("text") == "integration test"
+               for e in c.events):
+        fail("sent message was not echoed as an event")
+
+    rid = c.send("send", chat=dm["jid"], text="   ")
+    resp = c.wait(rid)
+    if resp["ok"]:
+        fail("empty message was accepted")
+
+    rid = c.send("read", chat=dm["jid"], message_id="mock-a3",
+                 sender=dm["jid"], ts=1700000000)
+    resp = c.wait(rid)
+    assert resp["ok"], resp
+
+    rid = c.send("quit")
+    resp = c.wait(rid)
+    assert resp["ok"], resp
+
+    c.close()
+    print("mock protocol test: ok")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,4 @@
+*.o
+*.so
+daemon/weewassupd
+tests/__pycache__/

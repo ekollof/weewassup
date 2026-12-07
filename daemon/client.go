@@ -1,0 +1,590 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/skip2/go-qrcode"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+)
+
+var errNotPaired = fmt.Errorf("not paired: run /cwassup connect and scan the QR code, or /cwassup pair <phone>")
+
+func parseJID(s string) (types.JID, error) {
+	if s == "" {
+		return types.EmptyJID, fmt.Errorf("empty JID")
+	}
+	jid, err := types.ParseJID(s)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	if jid.Server == "" {
+		return types.EmptyJID, fmt.Errorf("JID %q has no server", s)
+	}
+	return jid, nil
+}
+
+func supportedChat(jid types.JID) bool {
+	switch jid.Server {
+	case types.DefaultUserServer, types.GroupServer, types.HiddenUserServer:
+		return true
+	default:
+		return false
+	}
+}
+
+func kindFor(jid types.JID) string {
+	if jid.Server == types.GroupServer {
+		return "group"
+	}
+	return "dm"
+}
+
+// Login starts the WhatsApp connection. A stored session is resumed; a fresh
+// session emits a QR code event stream until it is linked.
+func (a *App) Login(ctx context.Context) error {
+	if a.mock {
+		a.hub.broadcast(eventStatus{Event: "status", State: "connected", Me: "mock@s.whatsapp.net"})
+		a.emitMockChats()
+		return nil
+	}
+	a.cliMu.Lock()
+	defer a.cliMu.Unlock()
+	return a.loginLocked(ctx)
+}
+
+func (a *App) loginLocked(ctx context.Context) error {
+	if a.cli == nil {
+		return fmt.Errorf("client unavailable")
+	}
+	if a.cli.IsConnected() {
+		if a.cli.IsLoggedIn() {
+			a.setState("connected", a.cli.Store.ID.String(), "")
+		}
+		return nil
+	}
+	if a.cli.Store.ID != nil {
+		a.setState("connecting", a.cli.Store.ID.String(), "")
+		if err := a.cli.Connect(); err != nil {
+			a.setState("disconnected", "", "")
+			return err
+		}
+		return nil
+	}
+
+	a.cancelQR()
+	qrCtx, cancel := context.WithCancel(context.Background())
+	ch, err := a.cli.GetQRChannel(qrCtx)
+	if err != nil {
+		cancel()
+		return err
+	}
+	a.mu.Lock()
+	a.qrCancel = cancel
+	a.state = "qr"
+	a.mu.Unlock()
+	a.hub.broadcast(eventStatus{Event: "status", State: "qr"})
+	if err := a.cli.Connect(); err != nil {
+		cancel()
+		a.cancelQR()
+		a.setState("disconnected", "", "")
+		return err
+	}
+	go a.qrLoop(ch)
+	return nil
+}
+
+func (a *App) qrLoop(ch <-chan whatsmeow.QRChannelItem) {
+	for item := range ch {
+		switch item.Event {
+		case whatsmeow.QRChannelEventCode:
+			a.hub.broadcast(eventQR{
+				Event:   "qr",
+				Lines:   qrLines(item.Code),
+				Expires: int(item.Timeout.Seconds()),
+			})
+		case whatsmeow.QRChannelEventError:
+			msg := "QR pairing error"
+			if item.Error != nil {
+				msg = item.Error.Error()
+			}
+			a.hub.broadcast(eventError{Event: "error", Message: msg})
+		case "success":
+			me := ""
+			if a.cli != nil && a.cli.Store.ID != nil {
+				me = a.cli.Store.ID.String()
+			}
+			a.setState("connected", me, "")
+		case "timeout":
+			a.setState("disconnected", "", "QR code expired")
+			a.hub.broadcast(eventError{Event: "error", Message: "QR code expired; run /cwassup connect again"})
+		}
+	}
+	a.cancelQR()
+}
+
+func qrLines(code string) []string {
+	qr, err := qrcode.New(code, qrcode.Medium)
+	if err != nil {
+		return []string{code}
+	}
+	qr.DisableBorder = false
+	text := qr.ToSmallString(true)
+	text = strings.TrimRight(text, "\n")
+	return strings.Split(text, "\n")
+}
+
+// Pair requests a phone-number pairing code instead of a QR code.
+func (a *App) Pair(ctx context.Context, phone string) error {
+	if a.mock {
+		return fmt.Errorf("pairing is disabled in mock mode")
+	}
+	phone = strings.TrimSpace(phone)
+	if phone == "" {
+		return fmt.Errorf("usage: /cwassup pair <international phone, digits only>")
+	}
+	a.cliMu.Lock()
+	defer a.cliMu.Unlock()
+	if a.cli == nil {
+		return fmt.Errorf("client unavailable")
+	}
+	if a.cli.Store.ID != nil {
+		return fmt.Errorf("already paired; /cwassup logout -yes first")
+	}
+	a.cancelQR()
+	a.cli.Disconnect()
+	a.setState("connecting", "", "")
+	if err := a.cli.Connect(); err != nil {
+		a.setState("disconnected", "", "")
+		return err
+	}
+	code, err := a.cli.PairPhone(ctx, phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+	if err != nil {
+		a.setState("disconnected", "", "")
+		return err
+	}
+	a.mu.Lock()
+	a.state = "paircode"
+	a.mu.Unlock()
+	a.hub.broadcast(eventStatus{Event: "status", State: "paircode"})
+	a.hub.broadcast(eventPairCode{Event: "paircode", Code: code})
+	return nil
+}
+
+func (a *App) Reconnect(ctx context.Context) error {
+	if a.mock {
+		return nil
+	}
+	a.cliMu.Lock()
+	defer a.cliMu.Unlock()
+	if a.cli == nil {
+		return fmt.Errorf("client unavailable")
+	}
+	a.cancelQR()
+	a.cli.Disconnect()
+	a.setState("connecting", "", "")
+	return a.loginLocked(ctx)
+}
+
+func (a *App) Logout(ctx context.Context) error {
+	if a.mock {
+		a.hub.broadcast(eventStatus{Event: "status", State: "logged_out"})
+		return nil
+	}
+	a.cliMu.Lock()
+	defer a.cliMu.Unlock()
+	if a.cli == nil {
+		return fmt.Errorf("client unavailable")
+	}
+	a.cancelQR()
+	var logoutErr error
+	if a.cli.Store.ID != nil {
+		logoutErr = a.cli.Logout(ctx)
+	}
+	a.cli.Disconnect()
+	if a.cli.Store.ID != nil {
+		// Logout failed (usually because the server was unreachable):
+		// still drop the local session so re-pairing is possible.
+		if err := a.cli.Store.Delete(ctx); err != nil {
+			return err
+		}
+	}
+	a.mu.Lock()
+	a.state = "logged_out"
+	a.me = ""
+	a.mu.Unlock()
+	a.hub.broadcast(eventStatus{Event: "status", State: "logged_out"})
+	if err := a.buildClient(ctx); err != nil {
+		return err
+	}
+	return logoutErr
+}
+
+func (a *App) Send(ctx context.Context, chat, text string) error {
+	if chat == "" {
+		return fmt.Errorf("no chat")
+	}
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("empty message")
+	}
+	jid, err := parseJID(chat)
+	if err != nil {
+		return err
+	}
+	if !supportedChat(jid) {
+		return fmt.Errorf("unsupported chat %s", chat)
+	}
+	if a.mock {
+		return a.mockSend(chat, text, jid)
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return errNotPaired
+	}
+	resp, err := a.cli.SendMessage(ctx, jid, &waE2E.Message{Conversation: proto.String(text)})
+	if err != nil {
+		return err
+	}
+	m := Message{
+		Chat:       chat,
+		ChatName:   a.chatName(chat, ""),
+		ID:         string(resp.ID),
+		Sender:     a.selfJID(),
+		SenderName: "me",
+		TS:         resp.Timestamp.Unix(),
+		Text:       text,
+		FromMe:     true,
+		IsGroup:    jid.Server == types.GroupServer,
+	}
+	inserted, err := a.store.InsertMessage(m)
+	if err != nil {
+		return err
+	}
+	if inserted {
+		a.hub.broadcast(eventMessage{Event: "message", Message: m})
+	}
+	return nil
+}
+
+func (a *App) Read(ctx context.Context, chat, msgID, sender string, ts int64) error {
+	if chat == "" || msgID == "" || ts == 0 {
+		return nil
+	}
+	if a.mock {
+		return a.store.ClearUnread(chat)
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return nil
+	}
+	cj, err := parseJID(chat)
+	if err != nil {
+		return err
+	}
+	sj := cj
+	if sender != "" {
+		if parsed, err := parseJID(sender); err == nil {
+			sj = parsed
+		}
+	}
+	if err := a.cli.MarkRead(ctx, []types.MessageID{types.MessageID(msgID)}, time.Unix(ts, 0), cj, sj); err != nil {
+		return err
+	}
+	return a.store.ClearUnread(chat)
+}
+
+func (a *App) handleEvent(raw any) {
+	switch evt := raw.(type) {
+	case *events.Connected:
+		me := ""
+		if a.cli != nil && a.cli.Store.ID != nil {
+			me = a.cli.Store.ID.String()
+		}
+		a.setState("connected", me, "")
+	case *events.Disconnected:
+		a.setState("disconnected", "", "")
+	case *events.LoggedOut:
+		a.setState("logged_out", "", "unpaired from phone")
+		a.hub.broadcast(eventError{Event: "error", Message: "This device was unlinked from WhatsApp"})
+	case *events.StreamReplaced:
+		a.setState("disconnected", "", "")
+		a.hub.broadcast(eventError{Event: "error", Message: "WhatsApp session replaced by another client"})
+	case *events.ConnectFailure:
+		a.setState("disconnected", "", "")
+		a.hub.broadcast(eventError{Event: "error", Message: "connect failed: " + evt.Message})
+	case *events.PairError:
+		a.hub.broadcast(eventError{Event: "error", Message: "pairing failed: " + evt.Error.Error()})
+	case *events.TemporaryBan:
+		a.hub.broadcast(eventError{Event: "error", Message: "temporarily banned: " + evt.String()})
+	case *events.HistorySync:
+		a.ingestHistory(evt)
+	case *events.Message:
+		a.onMessage(evt)
+	case *events.UndecryptableMessage:
+		if !evt.IsUnavailable {
+			log.Printf("undecryptable message in %s from %s", evt.Info.Chat, evt.Info.Sender)
+		}
+	case *events.GroupInfo:
+		if evt.Name != nil {
+			a.rememberGroup(evt.JID.String(), evt.Name.Name)
+		}
+	}
+}
+
+func (a *App) onMessage(evt *events.Message) {
+	info := evt.Info
+	if evt.IsEdit || !supportedChat(info.Chat) {
+		return
+	}
+	text := extractText(evt.Message)
+	if text == "" {
+		return
+	}
+	chat := info.Chat.String()
+	isGroup := info.IsGroup
+	if isGroup {
+		a.ensureGroup(chat)
+	}
+	sender := info.Sender.String()
+	senderName := info.PushName
+	if info.IsFromMe {
+		sender = a.selfJID()
+		senderName = "me"
+	} else if senderName == "" {
+		senderName = a.displayName(info.Sender, "")
+	}
+
+	m := Message{
+		Chat:       chat,
+		ChatName:   a.chatName(chat, ""),
+		ID:         info.ID,
+		Sender:     sender,
+		SenderName: senderName,
+		TS:         info.Timestamp.Unix(),
+		Text:       text,
+		FromMe:     info.IsFromMe,
+		IsGroup:    isGroup,
+	}
+	if m.ChatName == chat {
+		m.ChatName = ""
+	}
+	if !isGroup && m.ChatName == "" && info.PushName != "" {
+		m.ChatName = info.PushName
+	}
+	inserted, err := a.store.InsertMessage(m)
+	if err != nil {
+		log.Printf("store message: %v", err)
+		return
+	}
+	if !inserted {
+		return
+	}
+	if !info.IsFromMe {
+		if err := a.store.AddUnread(chat, 1); err != nil {
+			log.Printf("unread: %v", err)
+		}
+	}
+	a.hub.broadcast(eventMessage{Event: "message", Message: m})
+	if c, err := a.store.Chat(chat); err == nil {
+		a.hub.broadcast(eventChat{Event: "chat", Chat: c})
+	}
+}
+
+func (a *App) ingestHistory(evt *events.HistorySync) {
+	if evt.Data == nil {
+		return
+	}
+	me := a.selfJID()
+	var batch []Message
+	convs := evt.Data.GetConversations()
+	for _, conv := range convs {
+		id := conv.GetID()
+		if id == "" {
+			id = conv.GetNewJID()
+		}
+		jid, err := parseJID(id)
+		if err != nil || !supportedChat(jid) {
+			continue
+		}
+		chat := jid.String()
+		name := conv.GetName()
+		if name == "" {
+			name = a.chatName(chat, "")
+		}
+		isGroup := jid.Server == types.GroupServer
+		kind := kindFor(jid)
+		for _, hm := range conv.GetMessages() {
+			wm := hm.GetMessage()
+			if wm == nil || wm.GetKey() == nil {
+				continue
+			}
+			text := extractText(wm.GetMessage())
+			if text == "" {
+				continue
+			}
+			key := wm.GetKey()
+			sender := key.GetParticipant()
+			if sender == "" {
+				sender = chat
+			}
+			senderName := wm.GetPushName()
+			if key.GetFromMe() {
+				sender = me
+				senderName = "me"
+			} else if senderName == "" {
+				if sj, err := parseJID(sender); err == nil {
+					senderName = a.displayName(sj, "")
+				}
+			}
+			batch = append(batch, Message{
+				Chat:       chat,
+				ChatName:   name,
+				ID:         key.GetID(),
+				Sender:     sender,
+				SenderName: senderName,
+				TS:         unixFromWA(wm.GetMessageTimestamp()),
+				Text:       text,
+				FromMe:     key.GetFromMe(),
+				IsGroup:    isGroup,
+			})
+		}
+		_ = a.store.UpsertChat(Chat{
+			JID:    chat,
+			Name:   name,
+			Kind:   kind,
+			Unread: int(conv.GetUnreadCount()),
+			LastTS: unixFromWA(conv.GetLastMsgTimestamp()),
+		})
+	}
+	inserted, err := a.store.InsertBatch(batch)
+	if err != nil {
+		log.Printf("history insert: %v", err)
+		return
+	}
+	a.hub.broadcast(eventSync{Event: "sync", Chats: len(convs), Messages: inserted})
+	chats, err := a.store.ListChats(500)
+	if err != nil {
+		return
+	}
+	for _, c := range chats {
+		a.hub.broadcast(eventChat{Event: "chat", Chat: c})
+	}
+}
+
+func (a *App) displayName(jid types.JID, push string) string {
+	if push != "" {
+		return push
+	}
+	if jid.IsEmpty() {
+		return ""
+	}
+	if a.cli != nil && jid != a.cli.Store.GetJID() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		info, err := a.cli.Store.Contacts.GetContact(ctx, jid)
+		cancel()
+		if err == nil && info.Found {
+			if info.FullName != "" {
+				return info.FullName
+			}
+			if info.PushName != "" {
+				return info.PushName
+			}
+			if info.BusinessName != "" {
+				return info.BusinessName
+			}
+			if info.FirstName != "" {
+				return info.FirstName
+			}
+		}
+	}
+	return jid.User
+}
+
+func extractText(msg *waE2E.Message) string {
+	if msg == nil {
+		return ""
+	}
+	m := events.UnwrapMessage(msg)
+	if m == nil {
+		return ""
+	}
+	if m.GetProtocolMessage() != nil || m.GetReactionMessage() != nil {
+		return ""
+	}
+	if t := m.GetConversation(); t != "" {
+		return t
+	}
+	if e := m.GetExtendedTextMessage(); e != nil {
+		if e.GetText() != "" {
+			return e.GetText()
+		}
+	}
+	if im := m.GetImageMessage(); im != nil {
+		return mediaText("[image]", im.GetCaption())
+	}
+	if vm := m.GetVideoMessage(); vm != nil {
+		return mediaText("[video]", vm.GetCaption())
+	}
+	if am := m.GetAudioMessage(); am != nil {
+		if am.GetPTT() {
+			return "[voice message]"
+		}
+		return "[audio]"
+	}
+	if dm := m.GetDocumentMessage(); dm != nil {
+		label := "[document"
+		if name := dm.GetFileName(); name != "" {
+			label += ": " + name
+		}
+		label += "]"
+		if dm.GetCaption() != "" {
+			label += " " + dm.GetCaption()
+		}
+		return label
+	}
+	if sm := m.GetStickerMessage(); sm != nil {
+		if sm.GetIsAnimated() {
+			return "[animated sticker]"
+		}
+		return "[sticker]"
+	}
+	if lm := m.GetLocationMessage(); lm != nil {
+		if name := lm.GetName(); name != "" {
+			return "[location: " + name + "]"
+		}
+		return "[location]"
+	}
+	if cm := m.GetContactMessage(); cm != nil {
+		return "[contact: " + cm.GetDisplayName() + "]"
+	}
+	if m.GetPollCreationMessage() != nil || m.GetPollCreationMessageV2() != nil ||
+		m.GetPollCreationMessageV3() != nil || m.GetPollUpdateMessage() != nil {
+		return "[poll]"
+	}
+	if m.GetButtonsMessage() != nil || m.GetButtonsResponseMessage() != nil ||
+		m.GetListMessage() != nil || m.GetListResponseMessage() != nil ||
+		m.GetTemplateMessage() != nil {
+		return "[interactive message]"
+	}
+	return "[unsupported message]"
+}
+
+func mediaText(label, caption string) string {
+	if caption == "" {
+		return label
+	}
+	return label + " " + caption
+}
+
+// WhatsApp mixes seconds and milliseconds depending on the payload.
+func unixFromWA(v uint64) int64 {
+	if v > 1_000_000_000_000 {
+		return int64(v / 1000)
+	}
+	return int64(v)
+}
