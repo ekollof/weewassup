@@ -111,6 +111,7 @@ Logout / unlink:
 | `/cwassup names` | Refresh DM names from contacts |
 | `/cwassup open <name\|jid\|phone>` | Open a chat or start a DM |
 | `/cwassup history [count]` | Load local history into the current chat |
+| `/cwassup resync [count]` | Re-fetch recent history from the phone; repairs sender names |
 | `/cwassup send <text>` | Send text to the current chat |
 | `/cwassup upload <file> [caption]` | Send a file to the current chat |
 | `/cwassup read` | Mark the current chat read |

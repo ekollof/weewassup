@@ -464,6 +464,11 @@ wassup_handle_response(struct json_object *obj)
     {
         wassup_error("%s failed: %s", cmd ? cmd : "request",
                      (error && error[0]) ? error : "unknown error");
+        if (cmd && strcmp(cmd, "resync") == 0 && wassup_account)
+        {
+            free(wassup_account->resync_jid);
+            wassup_account->resync_jid = NULL;
+        }
         return;
     }
     if (!cmd)
@@ -535,6 +540,25 @@ wassup_handle_response(struct json_object *obj)
     else if (strcmp(cmd, "history") == 0)
     {
         wassup_handle_history(obj, wassup_jstr(obj, "chat"));
+    }
+    else if (strcmp(cmd, "resync") == 0)
+    {
+        const char *jid = wassup_account->resync_jid;
+        struct t_wassup_chat *chat = jid
+            ? wassup_chat_search(wassup_account, jid) : NULL;
+
+        if (chat && chat->buffer)
+        {
+            weechat_buffer_clear(chat->buffer);
+            chat->history_loaded = 0;
+            chat->history_pending = 0;
+            wassup_chat_request_history(chat, 0);
+            wassup_printf("%shistory refreshed for %s",
+                          weechat_prefix("network"),
+                          (chat->name && chat->name[0]) ? chat->name : chat->jid);
+        }
+        free(wassup_account->resync_jid);
+        wassup_account->resync_jid = NULL;
     }
     else if (strcmp(cmd, "version") == 0)
     {
@@ -957,6 +981,7 @@ wassup_cmd_help(void)
     wassup_printf("  names                Refresh DM names from contacts");
     wassup_printf("  open <name|jid>      Open a known chat, or start a DM by phone/JID");
     wassup_printf("  history [count]      Load local history into the current chat");
+    wassup_printf("  resync [count]       Re-fetch recent history from the phone");
     wassup_printf("  send <text>          Send text to the current chat");
     wassup_printf("  upload <file> [cap]  Send a file to the current chat");
     wassup_printf("  read                 Mark the current chat read");
@@ -1157,6 +1182,47 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         chat->history_loaded = 0;
         chat->history_pending = 0;
         wassup_chat_request_history(chat, (argc >= 3) ? atoi(argv[2]) : 0);
+    }
+    else if (weechat_strcasecmp(cmd, "resync") == 0)
+    {
+        int count;
+
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+            return WEECHAT_RC_OK;
+        }
+        if (!wassup_ipc_is_connected())
+        {
+            wassup_error("not connected to weewassupd (run /cwassup connect)");
+            return WEECHAT_RC_OK;
+        }
+        count = (argc >= 3) ? atoi(argv[2]) : 50;
+        if (count <= 0 || count > 200)
+            count = 50;
+
+        free(wassup_account->resync_jid);
+        wassup_account->resync_jid = strdup(chat->jid);
+
+        request = wassup_request_new(wassup_account, "resync");
+        if (request)
+        {
+            json_object_object_add(request, "chat",
+                                   json_object_new_string(chat->jid));
+            json_object_object_add(request, "limit",
+                                   json_object_new_int(count));
+            if (wassup_request_send(wassup_account, request) != 0)
+            {
+                free(wassup_account->resync_jid);
+                wassup_account->resync_jid = NULL;
+            }
+            else
+            {
+                wassup_printf("%srequesting history from the phone...",
+                              weechat_prefix("network"));
+            }
+        }
     }
     else if (weechat_strcasecmp(cmd, "send") == 0)
     {
@@ -1456,7 +1522,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|send|upload|read|quit|debug|version|help",
+        "history|resync|send|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
         "disconnect:   Drop the websocket but keep the paired session\n"
@@ -1467,6 +1533,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "names:        Refresh DM display names from contacts\n"
         "open:         Open a chat, or start a DM with a phone number/JID\n"
         "history:      Load local history into the current chat\n"
+        "resync:       Re-fetch recent history from the phone\n"
         "send:         Send text to the current chat\n"
         "upload:       Send a file to the current chat\n"
         "read:         Mark the current chat as read\n"
@@ -1477,7 +1544,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|send|upload|read|quit|debug|version|help",
+        "history|resync|send|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 
     weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);
@@ -1502,6 +1569,7 @@ weechat_plugin_end(struct t_weechat_plugin *plugin)
         free(wassup_account->name);
         free(wassup_account->state);
         free(wassup_account->me);
+        free(wassup_account->resync_jid);
         free(wassup_account);
         wassup_account = NULL;
     }

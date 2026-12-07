@@ -63,6 +63,7 @@ struct t_wassup_account
     int pending_login;
     int spawn_attempts;
     struct t_hook *spawn_timer;
+    char *resync_jid;
 };
 
 extern struct t_weechat_plugin *weechat_plugin;

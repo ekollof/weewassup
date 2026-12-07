@@ -27,6 +27,8 @@ type App struct {
 	dlSem        chan struct{}
 	mediaEnabled bool
 	namesMu      sync.Mutex
+	syncMu       sync.Mutex
+	syncWait     map[string]chan struct{}
 
 	container *sqlstore.Container
 	cli       *whatsmeow.Client
@@ -63,6 +65,7 @@ func NewApp(socketPath, stateDir string, mock bool) (*App, error) {
 		state:        "idle",
 		groupName:    make(map[string]string),
 		groupBusy:    make(map[string]bool),
+		syncWait:     make(map[string]chan struct{}),
 		closed:       make(chan struct{}),
 	}
 	if mock {
@@ -270,6 +273,8 @@ func (a *App) handle(c *wsClient, req request) {
 		resp.Updated = a.refreshChatNames()
 	case "sender_names":
 		a.refreshSenderNames()
+	case "resync":
+		err = a.Resync(ctx, req.Chat, req.Limit)
 	case "ping":
 	case "quit":
 		c.writeJSON(resp)
@@ -284,6 +289,72 @@ func (a *App) handle(c *wsClient, req request) {
 		log.Printf("%s: %v", req.Cmd, err)
 	}
 	c.writeJSON(resp)
+}
+
+// signalSync wakes a Resync waiter after history for that chat is ingested.
+func (a *App) signalSync(chat string) {
+	a.syncMu.Lock()
+	ch := a.syncWait[chat]
+	delete(a.syncWait, chat)
+	a.syncMu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Resync asks the primary phone for on-demand history around the newest
+// stored message. The returned sync is ingested by ingestHistory, which also
+// repairs missing group participants from the earlier blob.
+func (a *App) Resync(ctx context.Context, chat string, count int) error {
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return errNotPaired
+	}
+	jid, err := parseJID(chat)
+	if err != nil {
+		return err
+	}
+	if count <= 0 || count > 200 {
+		count = 50
+	}
+	latest, err := a.store.LatestMessage(chat)
+	if err != nil {
+		return fmt.Errorf("no local message to anchor on: %w", err)
+	}
+	ch := make(chan struct{}, 1)
+	a.syncMu.Lock()
+	a.syncWait[chat] = ch
+	a.syncMu.Unlock()
+	defer func() {
+		a.syncMu.Lock()
+		delete(a.syncWait, chat)
+		a.syncMu.Unlock()
+	}()
+
+	info := &types.MessageInfo{
+		MessageSource: types.MessageSource{
+			Chat:     jid,
+			IsFromMe: latest.FromMe,
+			IsGroup:  jid.Server == types.GroupServer,
+		},
+		ID:        types.MessageID(latest.ID),
+		Timestamp: time.Unix(latest.TS, 0),
+	}
+	msg := a.cli.BuildHistorySyncRequest(info, count)
+	if _, err := a.cli.SendPeerMessage(ctx, msg); err != nil {
+		return err
+	}
+	select {
+	case <-ch:
+		// Give any follow-up chunks a moment to land before the plugin
+		// clears and reloads the visible history.
+		time.Sleep(500 * time.Millisecond)
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("timed out waiting for history sync")
+	}
 }
 
 func (a *App) history(chat string, limit int, before int64) ([]Message, error) {

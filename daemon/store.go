@@ -195,6 +195,18 @@ func (s *Store) InsertBatch(msgs []Message) (int, error) {
 		}
 		if ok {
 			inserted++
+		} else {
+			// On-demand history sync can repair a sender that an earlier
+			// blob lost (groups sometimes arrive with no participant).
+			_, err = tx.Exec(`
+UPDATE messages SET sender = ?, sender_name = ?
+WHERE chat = ? AND id = ?
+  AND (sender_name = '' OR sender = chat)`,
+				m.Sender, m.SenderName, m.Chat, m.ID)
+			if err != nil {
+				tx.Rollback()
+				return inserted, err
+			}
 		}
 	}
 	return inserted, tx.Commit()
@@ -354,6 +366,25 @@ func (s *Store) Stats() (chats int, messages int) {
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM chats`).Scan(&chats)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&messages)
 	return
+}
+
+// LatestMessage returns the newest stored message for a chat.
+func (s *Store) LatestMessage(chat string) (Message, error) {
+	var m Message
+	var fromMe, isGroup int
+	err := s.db.QueryRow(`
+SELECT chat, id, sender, sender_name, ts, text, from_me, is_group,
+       media_kind, media_path, media_mime, media_name, media_size
+FROM messages WHERE chat = ? ORDER BY ts DESC LIMIT 1`, chat).
+		Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS, &m.Text,
+			&fromMe, &isGroup, &m.MediaKind, &m.MediaPath, &m.MediaMIME,
+			&m.MediaName, &m.MediaSize)
+	if err != nil {
+		return m, err
+	}
+	m.FromMe = fromMe != 0
+	m.IsGroup = isGroup != 0
+	return m, nil
 }
 
 // SetMedia records a downloaded file for an existing message.

@@ -49,7 +49,11 @@ daemon/         whatsmeow client, SQLite session + local history, media, protoco
 - Chats with no messages are not given buffers. Buffers idle longer than
   `look.hide_after_days` are hidden; live messages and `/cwassup open` unhide.
 - History and chat events are served from SQLite; do not turn them into
-  network requests per buffer.
+  network requests per buffer. `/cwassup resync` is the explicit exception:
+  it sends one on-demand history request and waits for the sync event.
+- History-sync group messages sometimes omit the participant. Use
+  `WebMessageInfo.Participant` when `MessageKey.Participant` is empty; batch
+  inserts repair `sender`/`sender_name` on duplicate IDs.
 - Group name resolution (`GetGroupInfo`) is on-demand and cached; keep it
   that way.
 

@@ -419,6 +419,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			pushNames[p.GetID()] = p.GetPushname()
 		}
 	}
+	var convChats []string
 	var batch []Message
 	convs := evt.Data.GetConversations()
 	for _, conv := range convs {
@@ -431,6 +432,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			continue
 		}
 		chat := jid.String()
+		convChats = append(convChats, chat)
 		name := conv.GetName()
 		if name == "" {
 			name = pushNames[chat]
@@ -460,6 +462,9 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			}
 			key := wm.GetKey()
 			sender := key.GetParticipant()
+			if sender == "" {
+				sender = wm.GetParticipant()
+			}
 			if sender == "" {
 				sender = chat
 			}
@@ -503,6 +508,9 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 	if err != nil {
 		log.Printf("history insert: %v", err)
 		return
+	}
+	for _, chat := range convChats {
+		a.signalSync(chat)
 	}
 	a.hub.broadcast(eventSync{Event: "sync", Chats: len(convs), Messages: inserted})
 	chats, err := a.store.ListChats(500)
