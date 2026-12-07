@@ -167,7 +167,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		kind = "group"
 	}
 	_, err = ex.Exec(`
-INSERT INTO chats (jid, name, kind, unread, last_ts) VALUES (?, ?, ?, 0, ?)
+INSERT INTO chats (jid, name, kind, unread, last_ts)
+VALUES (?, ?, ?, 0, ?)
 ON CONFLICT(jid) DO UPDATE SET
     name = CASE WHEN excluded.name <> '' AND instr(excluded.name, '@') = 0
                 THEN excluded.name ELSE chats.name END,

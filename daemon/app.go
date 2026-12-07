@@ -347,8 +347,15 @@ func (a *App) chatName(jid, fallback string) string {
 	if fallback != "" {
 		return fallback
 	}
-	if c, _ := a.store.Chat(jid); c.Name != "" {
+	if c, _ := a.store.Chat(jid); c.Name != "" && c.Name != jid {
 		return c.Name
+	}
+	if parsed, err := parseJID(jid); err == nil &&
+		parsed.Server != types.GroupServer {
+		if resolved := a.displayName(parsed, ""); resolved != "" &&
+			resolved != parsed.User {
+			return resolved
+		}
 	}
 	return jid
 }

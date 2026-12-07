@@ -524,8 +524,13 @@ func (a *App) displayName(jid types.JID, push string) string {
 	}
 	if a.cli != nil && jid != a.cli.Store.GetJID() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if jid.Server == types.HiddenUserServer {
+			if pn, err := a.cli.Store.LIDs.GetPNForLID(ctx, jid); err == nil && !pn.IsEmpty() {
+				return a.displayName(pn, "")
+			}
+		}
 		info, err := a.cli.Store.Contacts.GetContact(ctx, jid)
-		cancel()
 		if err == nil && info.Found {
 			if info.FullName != "" {
 				return info.FullName
