@@ -410,6 +410,12 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 		return
 	}
 	me := a.selfJID()
+	pushNames := make(map[string]string)
+	for _, p := range evt.Data.GetPushnames() {
+		if p.GetID() != "" && p.GetPushname() != "" {
+			pushNames[p.GetID()] = p.GetPushname()
+		}
+	}
 	var batch []Message
 	convs := evt.Data.GetConversations()
 	for _, conv := range convs {
@@ -423,6 +429,9 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 		}
 		chat := jid.String()
 		name := conv.GetName()
+		if name == "" {
+			name = pushNames[chat]
+		}
 		if name == "" {
 			name = a.chatName(chat, "")
 		}
@@ -456,6 +465,9 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				sender = me
 				senderName = "me"
 			} else if senderName == "" {
+				senderName = pushNames[sender]
+			}
+			if senderName == "" && !key.GetFromMe() {
 				if sj, err := parseJID(sender); err == nil {
 					senderName = a.displayName(sj, "")
 				}
@@ -497,6 +509,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 	for _, c := range chats {
 		a.hub.broadcast(eventChat{Event: "chat", Chat: c})
 	}
+	go a.refreshChatNames()
 }
 
 func (a *App) displayName(jid types.JID, push string) string {

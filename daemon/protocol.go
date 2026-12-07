@@ -38,6 +38,7 @@ type Response struct {
 	Messages      []Message `json:"messages,omitempty"`
 	ChatsCount    int       `json:"chats_count,omitempty"`
 	MessagesCount int       `json:"messages_count,omitempty"`
+	Updated       int       `json:"updated,omitempty"`
 }
 
 type eventStatus struct {

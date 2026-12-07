@@ -108,6 +108,7 @@ Logout / unlink:
 | `/cwassup pair <phone>` | Pair with a phone number instead of a QR code |
 | `/cwassup status` | Connection, account and local database counts |
 | `/cwassup chats` | List known chats |
+| `/cwassup names` | Refresh DM names from contacts |
 | `/cwassup open <name\|jid\|phone>` | Open a chat or start a DM |
 | `/cwassup history [count]` | Load local history into the current chat |
 | `/cwassup send <text>` | Send text to the current chat |

@@ -12,6 +12,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 	_ "modernc.org/sqlite"
 )
@@ -25,6 +26,7 @@ type App struct {
 	store        *Store
 	dlSem        chan struct{}
 	mediaEnabled bool
+	namesMu      sync.Mutex
 
 	container *sqlstore.Container
 	cli       *whatsmeow.Client
@@ -88,6 +90,7 @@ func NewApp(socketPath, stateDir string, mock bool) (*App, error) {
 		st.Close()
 		return nil, err
 	}
+	go a.refreshChatNames()
 	return a, nil
 }
 
@@ -263,6 +266,8 @@ func (a *App) handle(c *wsClient, req request) {
 		err = a.Read(ctx, req.Chat, req.MessageID, req.Sender, req.TS)
 	case "version":
 		resp.Version = version
+	case "names":
+		resp.Updated = a.refreshChatNames()
 	case "ping":
 	case "quit":
 		c.writeJSON(resp)
@@ -294,6 +299,42 @@ func (a *App) Disconnect() {
 	}
 	a.cliMu.Unlock()
 	a.setState("disconnected", "", "")
+}
+
+// refreshChatNames fills JID-only DM names from the whatsmeow contact store.
+// History sync gives group names but often no DM display names.
+func (a *App) refreshChatNames() int {
+	if a.cli == nil || a.mock {
+		return 0
+	}
+	a.namesMu.Lock()
+	defer a.namesMu.Unlock()
+	updated := 0
+	chats, err := a.store.ListChats(2000)
+	if err != nil {
+		return 0
+	}
+	for _, c := range chats {
+		if c.Name != "" && c.Name != c.JID {
+			continue
+		}
+		jid, err := parseJID(c.JID)
+		if err != nil || jid.Server == types.GroupServer {
+			continue
+		}
+		name := a.displayName(jid, "")
+		if name == "" || name == c.JID || name == jid.User {
+			continue
+		}
+		if err := a.store.SetChatName(c.JID, name); err != nil {
+			log.Printf("set chat name %s: %v", c.JID, err)
+			continue
+		}
+		c.Name = name
+		updated++
+		a.hub.broadcast(eventChat{Event: "chat", Chat: c})
+	}
+	return updated
 }
 
 func (a *App) chatName(jid, fallback string) string {
