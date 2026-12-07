@@ -72,6 +72,13 @@ clean:
 	rm -f $(OBJS) $(PLUGIN_FILE) $(DAEMON_FILE)
 
 install: all
+	@if pgrep -x weechat >/dev/null 2>&1 && [ "$(FORCE)" != "1" ]; then \
+	  echo "error: WeeChat is running. Overwriting a loaded plugin leaves a"; \
+	  echo "       deleted mapping and can abort WeeChat on unload."; \
+	  echo "       Run /plugin unload weewassup, then make install, then"; \
+	  echo "       /plugin load weewassup. Use 'make install FORCE=1' to override."; \
+	  exit 1; \
+	fi
 	install -d $(DESTDIR)$(LIBDIR)
 	install -m 755 $(PLUGIN_FILE) $(DESTDIR)$(LIBDIR)/
 	install -d $(DESTDIR)$(BINDIR)

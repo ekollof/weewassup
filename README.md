@@ -136,6 +136,10 @@ or `/cwassup open <chat>` unhides them. `/cwassup chats` still lists hidden
 chats. Set `hide_after_days` to `0` to keep everything visible, or
 `create_buffers` to `off` for lazy creation.
 
+Opening a group whose stored history has no participant metadata triggers one
+automatic on-demand resync (up to 100 messages), so sender names repair without
+a manual `/cwassup resync`.
+
 LID chats are resolved through whatsmeow's LID↔phone map and the contact
 store, so `123456789012345@lid` shows as `Example Name`. Unmapped LIDs keep the LID
 until WhatsApp sends a mapping; `/cwassup names` retries the lookup. LID

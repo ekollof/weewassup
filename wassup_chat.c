@@ -392,6 +392,40 @@ wassup_chat_update(struct t_wassup_account *account, const char *jid,
     wassup_chat_apply_visibility(chat);
 }
 
+int
+wassup_chat_resync(struct t_wassup_chat *chat, int count)
+{
+    struct json_object *request;
+
+    if (!chat || !chat->account || !chat->account->state ||
+        strcmp(chat->account->state, "connected") != 0)
+        return -1;
+    if (!wassup_ipc_is_connected())
+        return -1;
+    if (count <= 0 || count > 200)
+        count = 50;
+
+    free(chat->account->resync_jid);
+    chat->account->resync_jid = strdup(chat->jid);
+    if (!chat->account->resync_jid)
+        return -1;
+    chat->resync_sent = 1;
+
+    request = wassup_request_new(chat->account, "resync");
+    if (!request)
+        return -1;
+    json_object_object_add(request, "chat", json_object_new_string(chat->jid));
+    json_object_object_add(request, "limit", json_object_new_int(count));
+    if (wassup_request_send(chat->account, request) != 0)
+    {
+        free(chat->account->resync_jid);
+        chat->account->resync_jid = NULL;
+        chat->resync_sent = 0;
+        return -1;
+    }
+    return 0;
+}
+
 void
 wassup_chat_send_text(struct t_wassup_chat *chat, const char *text)
 {
@@ -879,6 +913,16 @@ wassup_buffer_switch_cb(const void *pointer, void *data,
 
     if (chat->unread > 0)
         wassup_chat_set_title(chat);
+    if (chat->needs_sync && !chat->resync_sent)
+    {
+        if (wassup_chat_resync(chat, 100) == 0)
+        {
+            weechat_printf(chat->buffer,
+                           "%sweewassup: repairing sender names from the "
+                           "phone...", weechat_prefix("network"));
+            return WEECHAT_RC_OK;
+        }
+    }
     if (!chat->history_loaded && !chat->history_pending)
     {
         wassup_chat_request_history(chat, 0);

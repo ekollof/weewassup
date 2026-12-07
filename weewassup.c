@@ -403,6 +403,7 @@ wassup_handle_chat(struct json_object *obj)
     const char *kind = wassup_jstr(obj, "kind");
     int unread = (int)wassup_jll(obj, "unread", -1);
     long long last_ts = wassup_jll(obj, "last_ts", 0);
+    int needs_sync = wassup_jbool(obj, "needs_sync");
     struct t_wassup_chat *chat;
     int create;
 
@@ -418,6 +419,8 @@ wassup_handle_chat(struct json_object *obj)
     if (chat->buffer && weechat_current_buffer() == chat->buffer)
         unread = 0;
     wassup_chat_update(wassup_account, jid, name, kind, unread, last_ts);
+    if (chat)
+        chat->needs_sync = needs_sync;
     if (chat->buffer)
     {
         char short_name[64];
@@ -466,6 +469,12 @@ wassup_handle_response(struct json_object *obj)
                      (error && error[0]) ? error : "unknown error");
         if (cmd && strcmp(cmd, "resync") == 0 && wassup_account)
         {
+            struct t_wassup_chat *chat = wassup_account->resync_jid
+                ? wassup_chat_search(wassup_account,
+                                     wassup_account->resync_jid)
+                : NULL;
+            if (chat)
+                chat->resync_sent = 0;
             free(wassup_account->resync_jid);
             wassup_account->resync_jid = NULL;
         }
@@ -552,10 +561,17 @@ wassup_handle_response(struct json_object *obj)
             weechat_buffer_clear(chat->buffer);
             chat->history_loaded = 0;
             chat->history_pending = 0;
+            chat->needs_sync = 0;
+            chat->resync_sent = 0;
             wassup_chat_request_history(chat, 0);
             wassup_printf("%shistory refreshed for %s",
                           weechat_prefix("network"),
                           (chat->name && chat->name[0]) ? chat->name : chat->jid);
+        }
+        else if (chat)
+        {
+            chat->needs_sync = 0;
+            chat->resync_sent = 0;
         }
         free(wassup_account->resync_jid);
         wassup_account->resync_jid = NULL;
@@ -1202,27 +1218,9 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         if (count <= 0 || count > 200)
             count = 50;
 
-        free(wassup_account->resync_jid);
-        wassup_account->resync_jid = strdup(chat->jid);
-
-        request = wassup_request_new(wassup_account, "resync");
-        if (request)
-        {
-            json_object_object_add(request, "chat",
-                                   json_object_new_string(chat->jid));
-            json_object_object_add(request, "limit",
-                                   json_object_new_int(count));
-            if (wassup_request_send(wassup_account, request) != 0)
-            {
-                free(wassup_account->resync_jid);
-                wassup_account->resync_jid = NULL;
-            }
-            else
-            {
-                wassup_printf("%srequesting history from the phone...",
-                              weechat_prefix("network"));
-            }
-        }
+        if (wassup_chat_resync(chat, count) == 0)
+            wassup_printf("%srequesting history from the phone...",
+                          weechat_prefix("network"));
     }
     else if (weechat_strcasecmp(cmd, "send") == 0)
     {

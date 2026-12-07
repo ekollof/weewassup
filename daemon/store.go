@@ -30,11 +30,12 @@ type Message struct {
 
 // Chat is the persisted view of a conversation.
 type Chat struct {
-	JID    string `json:"jid"`
-	Name   string `json:"name"`
-	Kind   string `json:"kind"`
-	Unread int    `json:"unread"`
-	LastTS int64  `json:"last_ts"`
+	JID       string `json:"jid"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	Unread    int    `json:"unread"`
+	LastTS    int64  `json:"last_ts"`
+	NeedsSync bool   `json:"needs_sync,omitempty"`
 }
 
 // Store keeps local message history. WhatsApp does not provide an API to
@@ -249,7 +250,12 @@ func (s *Store) ListChats(limit int) ([]Chat, error) {
 		limit = 500
 	}
 	rows, err := s.db.Query(`
-SELECT jid, name, kind, unread, last_ts FROM chats
+SELECT jid, name, kind, unread, last_ts,
+       EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
+                 AND m.from_me = 0 AND m.sender = chats.jid)
+   AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
+                 AND m.from_me = 0 AND m.sender <> chats.jid)
+FROM chats
 ORDER BY last_ts DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -258,9 +264,12 @@ ORDER BY last_ts DESC LIMIT ?`, limit)
 	var out []Chat
 	for rows.Next() {
 		var c Chat
-		if err := rows.Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS); err != nil {
+		var needs int
+		if err := rows.Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS,
+			&needs); err != nil {
 			return nil, err
 		}
+		c.NeedsSync = needs != 0
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -268,8 +277,16 @@ ORDER BY last_ts DESC LIMIT ?`, limit)
 
 func (s *Store) Chat(jid string) (Chat, error) {
 	var c Chat
-	err := s.db.QueryRow(`SELECT jid, name, kind, unread, last_ts FROM chats WHERE jid = ?`, jid).
-		Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS)
+	var needs int
+	err := s.db.QueryRow(`
+SELECT jid, name, kind, unread, last_ts,
+       EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
+                 AND m.from_me = 0 AND m.sender = chats.jid)
+   AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
+                 AND m.from_me = 0 AND m.sender <> chats.jid)
+FROM chats WHERE jid = ?`, jid).
+		Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS, &needs)
+	c.NeedsSync = needs != 0
 	if err == sql.ErrNoRows {
 		return c, nil
 	}

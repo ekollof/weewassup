@@ -79,6 +79,11 @@ the shell itself. Use `pkill -f '[w]eewassupd --mock'`.
 Unload then wait before loading again; WeeChat rejects an immediate reload
 with "a plugin with same name already exists" until buffers are gone.
 
+**Never run `make install` while WeeChat has the plugin loaded.** The
+overwritten `.so` leaves a deleted mapping and WeeChat can abort on unload.
+The Makefile refuses while `weechat` is running unless `FORCE=1`; the safe
+order is `/plugin unload weewassup`, `make install`, `/plugin load weewassup`.
+
 ## Media
 
 Incoming media is downloaded by the daemon into

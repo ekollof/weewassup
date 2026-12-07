@@ -48,6 +48,8 @@ struct t_wassup_chat
     int unread;
     int history_loaded;
     int history_pending;
+    int needs_sync;
+    int resync_sent;
     struct t_wassup_chat *next_chat;
     struct t_wassup_chat *prev_chat;
 };
@@ -109,6 +111,7 @@ void wassup_chat_print_media(struct t_wassup_chat *chat, const char *path,
 void wassup_chat_rename_sender(const char *jid, const char *name);
 void wassup_utf8_trim(char *s);
 void wassup_utf8_fix(char *s);
+int wassup_chat_resync(struct t_wassup_chat *chat, int count);
 void wassup_chat_request_history(struct t_wassup_chat *chat, int limit);
 void wassup_chat_send_read(struct t_wassup_chat *chat);
 void wassup_chat_hook_switch(void);
