@@ -648,7 +648,7 @@ wassup_chat_update_reactions(struct t_wassup_chat *chat, const char *id,
 void
 wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
                   const char *sender_name, const char *text, const char *id,
-                  const char *reactions, int history)
+                  const char *reactions, int history, int mentions_me)
 {
     char nick[128];
     char tags[256];
@@ -697,6 +697,11 @@ wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
     else if (from_me)
     {
         snprintf(tags, sizeof(tags), "self_msg,no_highlight,no_notify");
+    }
+    else if (mentions_me)
+    {
+        snprintf(tags, sizeof(tags),
+                 "notify_message,notify_highlight,wassup_mention");
     }
     else
     {
@@ -939,11 +944,12 @@ wassup_chat_history_tick(const void *pointer, void *data, int remaining_calls)
         long long media_size = wassup_jll(m, "media_size", 0);
         long long ts = wassup_jll(m, "ts", 0);
         int from_me = wassup_jbool(m, "from_me");
+        int mentions_me = wassup_jbool(m, "mentions_me");
 
         if (!text || !text[0])
             continue;
         wassup_chat_print(chat, ts, from_me, sender_name, text, id,
-                          wassup_jstr(m, "reactions"), 1);
+                          wassup_jstr(m, "reactions"), 1, mentions_me);
         if (media_path && media_path[0])
             wassup_chat_print_media(chat, media_path, media_mime, media_name,
                                     media_size);

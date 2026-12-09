@@ -464,7 +464,8 @@ func (a *App) Reparse(chat string, limit int) (int, error) {
 		if text == "" || text == stored.Text || text == unsupportedMessageText {
 			continue
 		}
-		if err := a.store.SetMessageTextForce(stored.Chat, stored.ID, text); err != nil {
+		if err := a.store.SetMessageTextForce(stored.Chat, stored.ID, text,
+			a.mentionsMe(&msg)); err != nil {
 			continue
 		}
 		updated++

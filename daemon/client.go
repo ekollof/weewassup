@@ -359,7 +359,8 @@ func (a *App) applyEdit(evt *events.Message) {
 		return
 	}
 	chat := evt.Info.Chat.String()
-	if err := a.store.SetMessageEdit(chat, evt.Info.ID, text, marshalRaw(evt.Message)); err != nil {
+	mentionsMe := evt.IsGroupMentioned || a.mentionsMe(evt.Message)
+	if err := a.store.SetMessageEdit(chat, evt.Info.ID, text, marshalRaw(evt.Message), mentionsMe); err != nil {
 		log.Printf("edit message %s/%s: %v", chat, evt.Info.ID, err)
 		return
 	}
@@ -549,6 +550,7 @@ func (a *App) onMessage(evt *events.Message) {
 	if viewOnce {
 		text = viewOnceText(text)
 	}
+	mentionsMe := evt.IsGroupMentioned || a.mentionsMe(evt.Message)
 	if text == unsupportedMessageText {
 		log.Printf("unsupported incoming message: %s", unsupportedFields(evt.Message))
 	}
@@ -590,6 +592,7 @@ func (a *App) onMessage(evt *events.Message) {
 		Text:       text,
 		FromMe:     info.IsFromMe,
 		IsGroup:    isGroup,
+		MentionsMe: mentionsMe,
 		Raw:        marshalRaw(evt.RawMessage),
 	}
 	if viewOnce {
@@ -711,6 +714,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			if viewOnce {
 				text = viewOnceText(text)
 			}
+			mentionsMe := isGroupMention(wm.GetMessage()) || a.mentionsMe(wm.GetMessage())
 			isSystem := false
 			if text == "" {
 				text = historyStubText(wm.GetMessageStubType().String(),
@@ -789,6 +793,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				Text:       text,
 				FromMe:     key.GetFromMe(),
 				IsGroup:    isGroup,
+				MentionsMe: mentionsMe,
 				MediaKind:  mediaKind,
 				MediaMIME:  mediaMIME,
 				MediaName:  mediaName,
@@ -925,6 +930,7 @@ func (a *App) messageText(msg *waE2E.Message) string {
 	if text == "" {
 		return ""
 	}
+	text = a.renderMentions(msg, text)
 	ci := replyContext(msg)
 	if ci == nil {
 		return text
@@ -954,43 +960,7 @@ func (a *App) messageText(msg *waE2E.Message) string {
 
 // replyContext returns the context info of a message that quotes another one.
 func replyContext(msg *waE2E.Message) *waE2E.ContextInfo {
-	m := unwrapContent(msg)
-	if m == nil {
-		return nil
-	}
-	var ci *waE2E.ContextInfo
-	switch {
-	case m.GetExtendedTextMessage() != nil:
-		ci = m.GetExtendedTextMessage().GetContextInfo()
-	case m.GetImageMessage() != nil:
-		ci = m.GetImageMessage().GetContextInfo()
-	case m.GetVideoMessage() != nil:
-		ci = m.GetVideoMessage().GetContextInfo()
-	case m.GetAudioMessage() != nil:
-		ci = m.GetAudioMessage().GetContextInfo()
-	case m.GetDocumentMessage() != nil:
-		ci = m.GetDocumentMessage().GetContextInfo()
-	case m.GetStickerMessage() != nil:
-		ci = m.GetStickerMessage().GetContextInfo()
-	case m.GetContactMessage() != nil:
-		ci = m.GetContactMessage().GetContextInfo()
-	case m.GetContactsArrayMessage() != nil:
-		ci = m.GetContactsArrayMessage().GetContextInfo()
-	case m.GetLocationMessage() != nil:
-		ci = m.GetLocationMessage().GetContextInfo()
-	case m.GetLiveLocationMessage() != nil:
-		ci = m.GetLiveLocationMessage().GetContextInfo()
-	case m.GetGroupInviteMessage() != nil:
-		ci = m.GetGroupInviteMessage().GetContextInfo()
-	case m.GetEventMessage() != nil:
-		ci = m.GetEventMessage().GetContextInfo()
-	case m.GetPollCreationMessage() != nil:
-		ci = m.GetPollCreationMessage().GetContextInfo()
-	case m.GetPollCreationMessageV2() != nil:
-		ci = m.GetPollCreationMessageV2().GetContextInfo()
-	case m.GetPollCreationMessageV3() != nil:
-		ci = m.GetPollCreationMessageV3().GetContextInfo()
-	}
+	ci := messageContext(msg)
 	if ci == nil {
 		return nil
 	}
@@ -998,6 +968,105 @@ func replyContext(msg *waE2E.Message) *waE2E.ContextInfo {
 		return nil
 	}
 	return ci
+}
+
+// messageContext returns the context info carried by a message, whatever
+// content type holds it.
+func messageContext(msg *waE2E.Message) *waE2E.ContextInfo {
+	m := unwrapContent(msg)
+	if m == nil {
+		return nil
+	}
+	switch {
+	case m.GetExtendedTextMessage() != nil:
+		return m.GetExtendedTextMessage().GetContextInfo()
+	case m.GetImageMessage() != nil:
+		return m.GetImageMessage().GetContextInfo()
+	case m.GetVideoMessage() != nil:
+		return m.GetVideoMessage().GetContextInfo()
+	case m.GetAudioMessage() != nil:
+		return m.GetAudioMessage().GetContextInfo()
+	case m.GetDocumentMessage() != nil:
+		return m.GetDocumentMessage().GetContextInfo()
+	case m.GetStickerMessage() != nil:
+		return m.GetStickerMessage().GetContextInfo()
+	case m.GetContactMessage() != nil:
+		return m.GetContactMessage().GetContextInfo()
+	case m.GetContactsArrayMessage() != nil:
+		return m.GetContactsArrayMessage().GetContextInfo()
+	case m.GetLocationMessage() != nil:
+		return m.GetLocationMessage().GetContextInfo()
+	case m.GetLiveLocationMessage() != nil:
+		return m.GetLiveLocationMessage().GetContextInfo()
+	case m.GetGroupInviteMessage() != nil:
+		return m.GetGroupInviteMessage().GetContextInfo()
+	case m.GetEventMessage() != nil:
+		return m.GetEventMessage().GetContextInfo()
+	case m.GetPollCreationMessage() != nil:
+		return m.GetPollCreationMessage().GetContextInfo()
+	case m.GetPollCreationMessageV2() != nil:
+		return m.GetPollCreationMessageV2().GetContextInfo()
+	case m.GetPollCreationMessageV3() != nil:
+		return m.GetPollCreationMessageV3().GetContextInfo()
+	}
+	return nil
+}
+
+// renderMentions replaces @<jid-user> tokens with contact display names.
+func (a *App) renderMentions(msg *waE2E.Message, text string) string {
+	ci := messageContext(msg)
+	if ci == nil {
+		return text
+	}
+	for _, raw := range ci.GetMentionedJID() {
+		jid, err := parseJID(raw)
+		if err != nil || jid.User == "" {
+			continue
+		}
+		name := a.displayName(jid, "")
+		if name == "" || name == jid.User {
+			continue
+		}
+		text = strings.ReplaceAll(text, "@"+jid.User, "@"+name)
+	}
+	return text
+}
+
+// mentionsMe reports whether the message explicitly mentions this account.
+func (a *App) mentionsMe(msg *waE2E.Message) bool {
+	ci := messageContext(msg)
+	if ci == nil || a == nil {
+		return false
+	}
+	self, err := parseJID(a.selfJID())
+	if err != nil {
+		return false
+	}
+	for _, raw := range ci.GetMentionedJID() {
+		jid, err := parseJID(raw)
+		if err != nil {
+			continue
+		}
+		if jid.ToNonAD() == self.ToNonAD() {
+			return true
+		}
+		if a.cli != nil && jid.Server == types.HiddenUserServer {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			pn, err := a.cli.Store.LIDs.GetPNForLID(ctx, jid)
+			cancel()
+			if err == nil && !pn.IsEmpty() && pn.ToNonAD() == self.ToNonAD() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isGroupMention(msg *waE2E.Message) bool {
+	if msg == nil {
+		return false
+	}
+	return msg.GetGroupMentionedMessage().GetMessage() != nil
 }
 
 func oneLine(s string) string {

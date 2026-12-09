@@ -20,6 +20,7 @@ type Message struct {
 	Text       string `json:"text"`
 	FromMe     bool   `json:"from_me"`
 	IsGroup    bool   `json:"is_group"`
+	MentionsMe bool   `json:"mentions_me,omitempty"`
 	Reactions  string `json:"reactions,omitempty"`
 
 	MediaKind string `json:"media_kind,omitempty"`
@@ -114,6 +115,7 @@ CREATE TABLE IF NOT EXISTS reactions (
 		{"media_mime", "TEXT NOT NULL DEFAULT ''"},
 		{"media_name", "TEXT NOT NULL DEFAULT ''"},
 		{"media_size", "INTEGER NOT NULL DEFAULT 0"},
+		{"mentions_me", "INTEGER NOT NULL DEFAULT 0"},
 		{"raw_message", "BLOB"},
 	} {
 		if err := s.ensureColumn("messages", col.name, col.decl); err != nil {
@@ -164,10 +166,12 @@ func (s *Store) insertMessageTx(ex execer, m Message) (bool, error) {
 	res, err := ex.Exec(`
 INSERT OR IGNORE INTO messages
     (chat, id, sender, sender_name, ts, text, from_me, is_group,
-     media_kind, media_path, media_mime, media_name, media_size, raw_message)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     media_kind, media_path, media_mime, media_name, media_size,
+     mentions_me, raw_message)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.Chat, m.ID, m.Sender, m.SenderName, m.TS, m.Text, boolInt(m.FromMe), boolInt(m.IsGroup),
-		m.MediaKind, m.MediaPath, m.MediaMIME, m.MediaName, m.MediaSize, m.Raw)
+		m.MediaKind, m.MediaPath, m.MediaMIME, m.MediaName, m.MediaSize,
+		boolInt(m.MentionsMe), m.Raw)
 	if err != nil {
 		return false, err
 	}
@@ -189,10 +193,11 @@ SET text = ?,
     media_mime = COALESCE(NULLIF(?, ''), media_mime),
     media_name = COALESCE(NULLIF(?, ''), media_name),
     media_size = CASE WHEN media_path = '' AND ? > 0 THEN ? ELSE media_size END,
+    mentions_me = MAX(mentions_me, ?),
     raw_message = CASE WHEN length(?) > 0 THEN ? ELSE raw_message END
 WHERE chat = ? AND id = ? AND text = ?`,
 			m.Text, m.MediaKind, m.MediaMIME, m.MediaName, m.MediaSize, m.MediaSize,
-			m.Raw, m.Raw, m.Chat, m.ID, unsupportedMessageText)
+			boolInt(m.MentionsMe), m.Raw, m.Raw, m.Chat, m.ID, unsupportedMessageText)
 		return false, err
 	}
 	kind := "dm"
@@ -367,7 +372,7 @@ func (s *Store) messages(chat string, limit int, before int64, copiesOnly, downl
 	                       AND (sender_name = chat OR
 	                            sender_name = substr(chat, 1, instr(chat, '@') - 1))
 	                  THEN '' ELSE sender_name END,
-	             ts, text, from_me, is_group,
+	             ts, text, from_me, is_group, mentions_me,
 	             media_kind, media_path, media_mime, media_name, media_size, ` + reactionSummarySQL + `
 	      FROM messages m WHERE chat = ?`
 	args := []any{chat}
@@ -391,15 +396,16 @@ func (s *Store) messages(chat string, limit int, before int64, copiesOnly, downl
 	var out []Message
 	for rows.Next() {
 		var m Message
-		var fromMe, isGroup int
+		var fromMe, isGroup, mentionsMe int
 		if err := rows.Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS,
-			&m.Text, &fromMe, &isGroup,
+			&m.Text, &fromMe, &isGroup, &mentionsMe,
 			&m.MediaKind, &m.MediaPath, &m.MediaMIME, &m.MediaName,
 			&m.MediaSize, &m.Reactions); err != nil {
 			return nil, err
 		}
 		m.FromMe = fromMe != 0
 		m.IsGroup = isGroup != 0
+		m.MentionsMe = mentionsMe != 0
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -522,28 +528,29 @@ func (s *Store) RawMessages(chat string, limit int) ([]Message, error) {
 }
 
 // SetMessageTextForce replaces a stored summary with a freshly parsed one.
-func (s *Store) SetMessageTextForce(chat, id, text string) error {
-	if text == "" || text == unsupportedMessageText {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE messages SET text = ? WHERE chat = ? AND id = ?`,
-		text, chat, id)
-	return err
-}
-
-// SetMessageEdit replaces both the display text and the raw protobuf so a
-// later reparse does not revert the edit to the original content.
-func (s *Store) SetMessageEdit(chat, id, text string, raw []byte) error {
+func (s *Store) SetMessageTextForce(chat, id, text string, mentions bool) error {
 	if text == "" || text == unsupportedMessageText {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`
-UPDATE messages SET text = ?, raw_message = ? WHERE chat = ? AND id = ?`,
-		text, raw, chat, id)
+UPDATE messages SET text = ?, mentions_me = MAX(mentions_me, ?)
+WHERE chat = ? AND id = ?`, text, boolInt(mentions), chat, id)
+	return err
+}
+
+// SetMessageEdit replaces both the display text and the raw protobuf so a
+// later reparse does not revert the edit to the original content.
+func (s *Store) SetMessageEdit(chat, id, text string, raw []byte, mentions bool) error {
+	if text == "" || text == unsupportedMessageText {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`
+UPDATE messages SET text = ?, raw_message = ?, mentions_me = MAX(mentions_me, ?)
+WHERE chat = ? AND id = ?`, text, raw, boolInt(mentions), chat, id)
 	return err
 }
 

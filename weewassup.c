@@ -364,6 +364,7 @@ wassup_handle_message(struct json_object *obj)
     long long ts = wassup_jll(obj, "ts", 0);
     int from_me = wassup_jbool(obj, "from_me");
     int is_group = wassup_jbool(obj, "is_group");
+    int mentions_me = wassup_jbool(obj, "mentions_me");
     struct t_wassup_chat *chat;
 
     if (!jid || !jid[0] || !text)
@@ -382,7 +383,7 @@ wassup_handle_message(struct json_object *obj)
         chat->last_in_ts = ts;
     }
     wassup_chat_print(chat, ts, from_me, sender_name, text, id,
-                      wassup_jstr(obj, "reactions"), 0);
+                      wassup_jstr(obj, "reactions"), 0, mentions_me);
     if (media_path && media_path[0])
         wassup_chat_print_media(chat, media_path, media_mime, media_name,
                                 media_size);

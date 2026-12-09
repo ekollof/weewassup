@@ -84,7 +84,7 @@ func TestSetMessageEdit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetMessageEdit("c", "m1", "after", []byte{4, 5}); err != nil {
+	if err := s.SetMessageEdit("c", "m1", "after", []byte{4, 5}, true); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.RawMessages("c", 10)
@@ -93,6 +93,10 @@ func TestSetMessageEdit(t *testing.T) {
 	}
 	if rows[0].Text != "after" || string(rows[0].Raw) != string([]byte{4, 5}) {
 		t.Fatalf("edited row = %+v", rows[0])
+	}
+	msgs, err := s.Messages("c", 10, 0)
+	if err != nil || len(msgs) != 1 || !msgs[0].MentionsMe {
+		t.Fatalf("edited mentions = %+v, %v", msgs, err)
 	}
 }
 

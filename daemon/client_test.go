@@ -131,6 +131,31 @@ func TestMessageTextQuote(t *testing.T) {
 	}
 }
 
+func TestMentionsMe(t *testing.T) {
+	a := &App{me: "123@s.whatsapp.net"}
+	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: proto.String("hi @123"),
+		ContextInfo: &waE2E.ContextInfo{
+			MentionedJID: []string{"123:4@s.whatsapp.net", "456@s.whatsapp.net"},
+		},
+	}}
+	if !a.mentionsMe(msg) {
+		t.Fatal("own device JID mention not detected")
+	}
+	other := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: proto.String("hi @456"),
+		ContextInfo: &waE2E.ContextInfo{
+			MentionedJID: []string{"456@s.whatsapp.net"},
+		},
+	}}
+	if a.mentionsMe(other) {
+		t.Fatal("other mention reported as own")
+	}
+	if a.mentionsMe(&waE2E.Message{Conversation: proto.String("plain")}) {
+		t.Fatal("plain message reported as mention")
+	}
+}
+
 func TestHistoryStubText(t *testing.T) {
 	cases := []struct {
 		kind   string
