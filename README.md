@@ -353,7 +353,8 @@ to one line and truncated at 120 characters.
 Outgoing `:shortcode:` emoji are expanded using `weemoji.json` from the
 WeeChat data or shared directory, the same file used by wee-slack. This applies
 to normal messages, replies, edits, upload captions and reactions; if the file
-is missing, shortcodes are left untouched.
+is missing, shortcodes are left untouched. In a WhatsApp chat buffer, typing
+`:smi` and pressing Tab completes to `:smile:` using the same table.
 
 On every connect the daemon refreshes contacts and newsletter metadata, group
 names and disappearing-message timers, and fetches missed mute/archive/delete

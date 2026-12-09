@@ -312,6 +312,9 @@ wassup_chat_buffer_create(struct t_wassup_chat *chat)
     char name[192];
     char full[256];
     char short_name[96];
+    char completion[2048];
+    struct t_config_option *completion_option;
+    const char *completion_base;
     int suffix = 1;
     struct t_gui_buffer *buffer;
 
@@ -354,6 +357,19 @@ wassup_chat_buffer_create(struct t_wassup_chat *chat)
     weechat_buffer_set(buffer, "localvar_set_wassup_kind",
                        chat->kind ? chat->kind : "dm");
     weechat_buffer_set(buffer, "localvar_set_wassup_account", "default");
+    completion_option = weechat_config_get("weechat.completion.default_template");
+    completion_base = completion_option
+                          ? weechat_config_string(completion_option)
+                          : NULL;
+    if (completion_base && strstr(completion_base, "%(wassup_emojis)"))
+        snprintf(completion, sizeof(completion), "%s", completion_base);
+    else if (completion_base && completion_base[0])
+        snprintf(completion, sizeof(completion), "%s|%%(wassup_emojis)",
+                 completion_base);
+    else
+        snprintf(completion, sizeof(completion), "%%(wassup_emojis)");
+    weechat_buffer_set(buffer, "localvar_set_completion_default_template",
+                       completion);
     weechat_buffer_set(buffer, "short_name", short_name);
     weechat_buffer_set(buffer, "title", wassup_chat_display_name(chat));
     weechat_buffer_set(buffer, "nicklist", "0");
