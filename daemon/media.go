@@ -337,6 +337,19 @@ func mediaLabel(kind, name, caption string) string {
 }
 
 // Upload sends a local file to chat.
+func uploadTypeFor(kind string) whatsmeow.MediaType {
+	switch kind {
+	case "image":
+		return whatsmeow.MediaImage
+	case "video":
+		return whatsmeow.MediaVideo
+	case "audio":
+		return whatsmeow.MediaAudio
+	default:
+		return whatsmeow.MediaDocument
+	}
+}
+
 func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
 	if chat == "" {
 		return fmt.Errorf("no chat")
@@ -376,15 +389,7 @@ func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
 		mimeType = http.DetectContentType(data)
 	}
 	kind := guessMediaKind(path, mimeType)
-	uploadType := whatsmeow.MediaDocument
-	switch kind {
-	case "image":
-		uploadType = whatsmeow.MediaImage
-	case "video":
-		uploadType = whatsmeow.MediaVideo
-	case "audio":
-		uploadType = whatsmeow.MediaAudio
-	}
+	uploadType := uploadTypeFor(kind)
 	upload, err := a.cli.Upload(ctx, data, uploadType)
 	if err != nil {
 		return fmt.Errorf("upload: %w", err)

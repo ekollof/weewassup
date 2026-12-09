@@ -6,6 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -530,8 +534,11 @@ func (a *App) ForwardTargets(chat string, limit int) ([]Message, error) {
 	}
 	out := make([]Message, 0, limit)
 	for _, m := range all {
-		if m.MediaKind != "" || m.Text == "" || m.Text == "[deleted]" ||
+		if m.Text == "" || m.Text == "[deleted]" ||
 			m.SenderName == "system" {
+			continue
+		}
+		if m.MediaKind != "" && m.MediaPath == "" {
 			continue
 		}
 		out = append(out, m)
@@ -555,46 +562,95 @@ func (a *App) ForwardMessage(ctx context.Context, targetChat, sourceChat, id str
 	if jid.Server == types.NewsletterServer {
 		return fmt.Errorf("WhatsApp channels are read-only")
 	}
-	_, stored, mediaKind, raw, err := a.store.MessageEditContent(sourceChat, id)
+	src, err := a.store.MessageForForward(sourceChat, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("the message is no longer stored")
 	}
 	if err != nil {
 		return err
 	}
-	if mediaKind != "" {
-		return fmt.Errorf("only text messages can be forwarded")
-	}
-	text := stored
-	if len(raw) > 0 {
-		var src waE2E.Message
-		if proto.Unmarshal(raw, &src) == nil {
-			if extracted := extractText(&src); extracted != "" {
-				text = extracted
+	expiration := a.chatExpiration(targetChat)
+	var msg *waE2E.Message
+	var mediaPath, mediaKind, mediaMIME, mediaName string
+	var mediaSize int64
+	if src.MediaKind != "" {
+		if src.MediaPath == "" {
+			return fmt.Errorf("media is not downloaded; run /cwassup resync first")
+		}
+		if src.MediaKind != "image" && src.MediaKind != "video" &&
+			src.MediaKind != "audio" && src.MediaKind != "document" {
+			return fmt.Errorf("this media type cannot be forwarded")
+		}
+		st, err := os.Stat(src.MediaPath)
+		if err != nil {
+			return fmt.Errorf("media file is missing: %w", err)
+		}
+		if st.Size() > maxMediaBytes {
+			return fmt.Errorf("media is larger than %d MiB", maxMediaBytes>>20)
+		}
+		data, err := os.ReadFile(src.MediaPath)
+		if err != nil {
+			return err
+		}
+		mimeType := src.MediaMIME
+		if mimeType == "" {
+			mimeType = mime.TypeByExtension(strings.ToLower(filepath.Ext(src.MediaPath)))
+			if mimeType == "" {
+				mimeType = http.DetectContentType(data)
 			}
 		}
+		name := src.MediaName
+		if name == "" {
+			name = filepath.Base(src.MediaPath)
+		}
+		caption := ""
+		if len(src.Raw) > 0 {
+			var raw waE2E.Message
+			if proto.Unmarshal(src.Raw, &raw) == nil {
+				if media := mediaRefFromMessage(&raw); media != nil {
+					caption = media.Caption
+				}
+			}
+		}
+		var upload whatsmeow.UploadResponse
+		if !a.mock {
+			if a.cli == nil || !a.cli.IsLoggedIn() {
+				return errNotPaired
+			}
+			upload, err = a.cli.Upload(ctx, data, uploadTypeFor(src.MediaKind))
+			if err != nil {
+				return err
+			}
+		}
+		msg = buildMediaMessage(src.MediaKind, mimeType, name, caption,
+			upload, data)
+		attachForwardContext(msg, expiration)
+		mediaPath = src.MediaPath
+		mediaKind = src.MediaKind
+		mediaMIME = mimeType
+		mediaName = name
+		mediaSize = int64(len(data))
+	} else {
+		text := src.Text
+		if len(src.Raw) > 0 {
+			var raw waE2E.Message
+			if proto.Unmarshal(src.Raw, &raw) == nil {
+				if extracted := extractText(&raw); extracted != "" {
+					text = extracted
+				}
+			}
+		}
+		text = strings.TrimPrefix(text, "[forwarded] ")
+		if text == "" || text == "[deleted]" {
+			return fmt.Errorf("nothing to forward")
+		}
+		msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String(text),
+		}}
+		attachForwardContext(msg, expiration)
 	}
-	text = strings.TrimPrefix(text, "[forwarded] ")
-	if text == "" || text == "[deleted]" {
-		return fmt.Errorf("nothing to forward")
-	}
-	expiration := a.chatExpiration(targetChat)
-	ci := &waE2E.ContextInfo{
-		IsForwarded:     proto.Bool(true),
-		ForwardingScore: proto.Uint32(1),
-	}
-	if expiration > 0 {
-		ci.Expiration = proto.Uint32(uint32(expiration))
-	}
-	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-		Text:        proto.String(text),
-		ContextInfo: ci,
-	}}
 	var resp whatsmeow.SendResponse
 	if !a.mock {
-		if a.cli == nil || !a.cli.IsLoggedIn() {
-			return errNotPaired
-		}
 		resp, err = a.cli.SendMessage(ctx, jid, msg)
 		if err != nil {
 			return err
@@ -618,6 +674,11 @@ func (a *App) ForwardMessage(ctx context.Context, targetChat, sourceChat, id str
 		Text:       a.messageText(msg),
 		FromMe:     true,
 		IsGroup:    jid.Server == types.GroupServer,
+		MediaKind:  mediaKind,
+		MediaPath:  mediaPath,
+		MediaMIME:  mediaMIME,
+		MediaName:  mediaName,
+		MediaSize:  mediaSize,
 		ExpiresAt:  expiresAt(now, expiration),
 		Raw:        marshalRaw(msg),
 	}

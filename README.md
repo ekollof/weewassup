@@ -290,9 +290,10 @@ text. Quote and disappearing-message context are preserved. Media messages and
 other people's messages are rejected. `/cwassup edit -cancel` clears a pending
 edit.
 
-`/cwassup forward` picks a recent text message and then a destination chat.
-The message is resent with WhatsApp's forwarded marker; forwarded messages
-also display `[forwarded]` locally. Media forwarding is not implemented yet.
+`/cwassup forward` picks a recent message and then a destination chat.
+Text messages are resent with WhatsApp's forwarded marker; media is forwarded
+by uploading the locally downloaded file again. Media without a local file is
+excluded from the picker. Forwarded messages display `[forwarded]` locally.
 
 `/cwassup delete` opens a picker of your last 20 sent messages. Selecting one
 asks for confirmation, then revokes it for everyone through WhatsApp. Deleted

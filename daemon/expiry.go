@@ -50,6 +50,33 @@ func attachExpiration(msg *waE2E.Message, seconds int64) {
 	}
 }
 
+// attachForwardContext marks a message as forwarded and applies the target
+// chat's disappearing timer.
+func attachForwardContext(msg *waE2E.Message, seconds int64) {
+	if msg == nil {
+		return
+	}
+	ci := &waE2E.ContextInfo{
+		IsForwarded:     proto.Bool(true),
+		ForwardingScore: proto.Uint32(1),
+	}
+	if seconds > 0 {
+		ci.Expiration = proto.Uint32(uint32(seconds))
+	}
+	switch {
+	case msg.GetExtendedTextMessage() != nil:
+		msg.ExtendedTextMessage.ContextInfo = ci
+	case msg.GetImageMessage() != nil:
+		msg.ImageMessage.ContextInfo = ci
+	case msg.GetVideoMessage() != nil:
+		msg.VideoMessage.ContextInfo = ci
+	case msg.GetAudioMessage() != nil:
+		msg.AudioMessage.ContextInfo = ci
+	case msg.GetDocumentMessage() != nil:
+		msg.DocumentMessage.ContextInfo = ci
+	}
+}
+
 func (a *App) applyChatExpiration(chat string, seconds int64) {
 	if seconds < 0 {
 		seconds = 0

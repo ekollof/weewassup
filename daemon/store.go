@@ -619,6 +619,21 @@ WHERE chat = ? AND id = ?
 	return fromMe != 0, text, mediaKind, raw, err
 }
 
+// MessageForForward returns all fields needed to forward a stored message.
+func (s *Store) MessageForForward(chat, id string) (Message, error) {
+	m := Message{Chat: chat}
+	var fromMe int
+	err := s.db.QueryRow(`
+SELECT id, sender, from_me, text, media_kind, media_path, media_mime,
+       media_name, media_size, raw_message
+FROM messages WHERE chat = ? AND id = ?
+  AND (expires_at = 0 OR expires_at > CAST(strftime('%s','now') AS INTEGER))`,
+		chat, id).Scan(&m.ID, &m.Sender, &fromMe, &m.Text, &m.MediaKind,
+		&m.MediaPath, &m.MediaMIME, &m.MediaName, &m.MediaSize, &m.Raw)
+	m.FromMe = fromMe != 0
+	return m, err
+}
+
 func (s *Store) SetChatName(jid, name string) error {
 	if name == "" {
 		return nil

@@ -472,6 +472,40 @@ func TestForwardMessage(t *testing.T) {
 	}
 }
 
+func TestForwardMedia(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	src := "a@s.whatsapp.net"
+	dst := "b@s.whatsapp.net"
+	path := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(path, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(Message{
+		Chat: src, ID: "m1", TS: 1, Text: "[document: note.txt]",
+		FromMe: true, MediaKind: "document", MediaPath: path,
+		MediaMIME: "text/plain", MediaName: "note.txt", MediaSize: 5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{mock: true, store: s, hub: newHub()}
+	targets, err := a.ForwardTargets(src, 10)
+	if err != nil || len(targets) != 1 || targets[0].ID != "m1" {
+		t.Fatalf("ForwardTargets() = %+v, %v", targets, err)
+	}
+	if err := a.ForwardMessage(context.Background(), dst, src, "m1"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages(dst, 10, 0)
+	if err != nil || len(msgs) != 1 || msgs[0].MediaKind != "document" ||
+		msgs[0].MediaPath != path || !strings.Contains(msgs[0].Text, "[forwarded]") {
+		t.Fatalf("forwarded media = %+v, %v", msgs, err)
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {
