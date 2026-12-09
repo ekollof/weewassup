@@ -20,7 +20,6 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
-	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -53,7 +52,7 @@ type eventMedia struct {
 }
 
 func mediaRefFromMessage(msg *waE2E.Message) *mediaRef {
-	m := events.UnwrapMessage(msg)
+	m := unwrapContent(msg)
 	if m == nil {
 		return nil
 	}

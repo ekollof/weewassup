@@ -16,6 +16,11 @@ func TestExtractText(t *testing.T) {
 		want string
 	}{
 		{"conversation", &waE2E.Message{Conversation: proto.String("hello")}, "hello"},
+		{"associated child", &waE2E.Message{
+			AssociatedChildMessage: &waE2E.FutureProofMessage{
+				Message: &waE2E.Message{Conversation: proto.String("wrapped text")},
+			},
+		}, "wrapped text"},
 		{"extended", &waE2E.Message{
 			ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("rich")},
 		}, "rich"},
@@ -30,6 +35,12 @@ func TestExtractText(t *testing.T) {
 		{"reaction", &waE2E.Message{
 			ReactionMessage: &waE2E.ReactionMessage{Text: proto.String("👍")},
 		}, ""},
+		{"album", &waE2E.Message{
+			AlbumMessage: &waE2E.AlbumMessage{
+				ExpectedImageCount: proto.Uint32(2),
+				ExpectedVideoCount: proto.Uint32(1),
+			},
+		}, "[album: 2 photos, 1 video]"},
 		{"protocol", &waE2E.Message{
 			ProtocolMessage: &waE2E.ProtocolMessage{},
 		}, ""},

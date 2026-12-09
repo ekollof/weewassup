@@ -111,3 +111,27 @@ func TestDirectMessageDoesNotNeedSenderResync(t *testing.T) {
 	}
 	t.Fatal("mock direct chat missing from list")
 }
+
+func TestHistoryRepairsUnsupportedMessage(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	m := Message{Chat: "120363000000000001@g.us", ID: "wrapped", IsGroup: true,
+		Text: unsupportedMessageText}
+	if inserted, err := s.InsertMessage(m); err != nil || !inserted {
+		t.Fatalf("insert placeholder = %v, %v", inserted, err)
+	}
+	original := m
+	m.Text = "recovered caption"
+	m.MediaKind = "image"
+	if inserted, err := s.InsertBatch([]Message{m, original}); err != nil || inserted != 0 {
+		t.Fatalf("replay existing message = %d inserted, %v", inserted, err)
+	}
+	got, err := s.Messages(m.Chat, 10, 0)
+	if err != nil || len(got) != 1 || got[0].Text != m.Text || got[0].MediaKind != m.MediaKind {
+		t.Fatalf("history after replay = %+v, %v", got, err)
+	}
+}

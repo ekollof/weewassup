@@ -161,7 +161,20 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		return false, err
 	}
 	if n == 0 {
-		return false, nil
+		if m.Text == "" || m.Text == unsupportedMessageText {
+			return false, nil
+		}
+		_, err = ex.Exec(`
+UPDATE messages
+SET text = ?,
+    media_kind = COALESCE(NULLIF(?, ''), media_kind),
+    media_mime = COALESCE(NULLIF(?, ''), media_mime),
+    media_name = COALESCE(NULLIF(?, ''), media_name),
+    media_size = CASE WHEN media_path = '' AND ? > 0 THEN ? ELSE media_size END
+WHERE chat = ? AND id = ? AND text = ?`,
+			m.Text, m.MediaKind, m.MediaMIME, m.MediaName, m.MediaSize, m.MediaSize,
+			m.Chat, m.ID, unsupportedMessageText)
+		return false, err
 	}
 	kind := "dm"
 	if m.IsGroup {
@@ -205,13 +218,16 @@ SET sender = CASE WHEN is_group = 1 AND sender = chat THEN ?1 ELSE sender END,
     sender_name = CASE WHEN ?2 <> '' THEN ?2
                        WHEN sender = chat AND ?1 <> chat AND
                             (sender_name = chat OR sender_name = substr(chat, 1, instr(chat, '@') - 1))
-                       THEN '' ELSE sender_name END
+                       THEN '' ELSE sender_name END,
+    text = CASE WHEN text = ?5 AND ?6 <> '' THEN ?6 ELSE text END
 WHERE chat = ?3 AND id = ?4 AND ?1 <> ''
   AND ((is_group = 1 AND sender = chat AND ?1 <> chat)
        OR (sender = ?1 AND ?2 <> '' AND (sender_name = ''
            OR sender_name = substr(sender, 1, instr(sender, '@') - 1)
-           OR (sender_name <> '' AND sender_name NOT GLOB '*[^0-9]*'))))`,
-				m.Sender, m.SenderName, m.Chat, m.ID)
+           OR (sender_name <> '' AND sender_name NOT GLOB '*[^0-9]*')))
+       OR (text = ?5 AND ?6 <> ''))`,
+				m.Sender, m.SenderName, m.Chat, m.ID, unsupportedMessageText,
+				m.Text)
 			if err != nil {
 				tx.Rollback()
 				return inserted, err
@@ -313,6 +329,14 @@ func (s *Store) SetChatName(jid, name string) error {
 // Messages returns up to limit messages for chat, oldest first. When before
 // is non-zero only messages with ts < before are returned.
 func (s *Store) Messages(chat string, limit int, before int64) ([]Message, error) {
+	return s.messages(chat, limit, before, false)
+}
+
+func (s *Store) UnsupportedMessages(chat string, limit int) ([]Message, error) {
+	return s.messages(chat, limit, 0, true)
+}
+
+func (s *Store) messages(chat string, limit int, before int64, unsupportedOnly bool) ([]Message, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 50
 	}
@@ -325,6 +349,10 @@ func (s *Store) Messages(chat string, limit int, before int64) ([]Message, error
 	             media_kind, media_path, media_mime, media_name, media_size
 	      FROM messages WHERE chat = ?`
 	args := []any{chat}
+	if unsupportedOnly {
+		q += ` AND text = ? AND id <> ''`
+		args = append(args, unsupportedMessageText)
+	}
 	if before > 0 {
 		q += ` AND ts < ?`
 		args = append(args, before)
@@ -422,6 +450,40 @@ FROM messages WHERE chat = ? ORDER BY ts DESC LIMIT 1`, chat).
 	m.FromMe = fromMe != 0
 	m.IsGroup = isGroup != 0
 	return m, nil
+}
+
+// SetMessageText replaces an unsupported placeholder after a placeholder
+// resend supplies the real message.
+func (s *Store) SetMessageText(chat, id, text string) error {
+	if text == "" || text == unsupportedMessageText {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`
+UPDATE messages SET text = ? WHERE chat = ? AND id = ? AND text = ?`,
+		text, chat, id, unsupportedMessageText)
+	return err
+}
+
+// ChatsWithUnsupported lists chats that still contain placeholder messages.
+func (s *Store) ChatsWithUnsupported() ([]string, error) {
+	rows, err := s.db.Query(`
+SELECT DISTINCT chat FROM messages WHERE text = ? AND id <> ''`,
+		unsupportedMessageText)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var chat string
+		if err := rows.Scan(&chat); err != nil {
+			return nil, err
+		}
+		out = append(out, chat)
+	}
+	return out, rows.Err()
 }
 
 // SetMedia records a downloaded file for an existing message.

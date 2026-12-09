@@ -14,6 +14,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -371,12 +372,45 @@ func (a *App) Resync(ctx context.Context, chat string, count int) error {
 	}
 	select {
 	case <-ch:
-		// Give any follow-up chunks a moment to land before the plugin
-		// clears and reloads the visible history.
-		time.Sleep(500 * time.Millisecond)
+		a.requestUnsupportedMessages(ctx, jid, count)
+		// Give placeholder responses and follow-up chunks a moment to land
+		// before the plugin clears and reloads the visible history.
+		time.Sleep(2 * time.Second)
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("timed out waiting for history sync")
+	}
+}
+
+// Request individual copies of messages that history sync could not decode.
+func (a *App) requestUnsupportedMessages(ctx context.Context, chat types.JID, count int) {
+	messages, err := a.store.UnsupportedMessages(chat.String(), count)
+	if err != nil {
+		return
+	}
+	var request *waE2E.Message
+	for _, m := range messages {
+		var sender types.JID
+		if !m.FromMe {
+			sender, err = parseJID(m.Sender)
+			if err != nil || sender.Server == types.GroupServer {
+				continue
+			}
+		}
+		part := a.cli.BuildUnavailableMessageRequest(chat, sender, m.ID)
+		if request == nil {
+			request = part
+			continue
+		}
+		target := request.GetProtocolMessage().GetPeerDataOperationRequestMessage()
+		extra := part.GetProtocolMessage().GetPeerDataOperationRequestMessage()
+		target.PlaceholderMessageResendRequest = append(
+			target.PlaceholderMessageResendRequest, extra.PlaceholderMessageResendRequest...)
+	}
+	if request != nil {
+		if _, err := a.cli.SendPeerMessage(ctx, request); err != nil {
+			log.Printf("failed to request copies of unsupported messages")
+		}
 	}
 }
 
@@ -495,6 +529,25 @@ func (a *App) syncContacts() {
 	}
 	a.refreshVerifiedNames()
 	a.refreshChatNames()
+	go a.repairUnsupportedAll()
+}
+
+// repairUnsupportedAll asks the phone for individual copies of placeholder
+// messages so album/other unsupported containers can be replaced by summaries.
+func (a *App) repairUnsupportedAll() {
+	chats, err := a.store.ChatsWithUnsupported()
+	if err != nil || len(chats) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	for _, chat := range chats {
+		jid, err := parseJID(chat)
+		if err != nil {
+			continue
+		}
+		a.requestUnsupportedMessages(ctx, jid, 100)
+	}
 }
 
 // refreshVerifiedNames asks the server for profiles of unresolved chats and

@@ -14,6 +14,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 var errNotPaired = fmt.Errorf("not paired: run /cwassup connect and scan the QR code, or /cwassup pair <phone>")
@@ -412,6 +413,14 @@ func (a *App) onMessage(evt *events.Message) {
 		return
 	}
 	if !inserted {
+		// A placeholder resend or a second history blob can supply a better
+		// representation of a message we stored earlier.
+		if text != "" && text != unsupportedMessageText {
+			_ = a.store.SetMessageText(chat, info.ID, text)
+		}
+		if media != nil && !info.IsFromMe {
+			a.queueDownload(m, media)
+		}
 		return
 	}
 	if !info.IsFromMe {
@@ -441,6 +450,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 	var syncWaiters []chan struct{}
 	var batch []Message
 	var mediaDownloads []mediaDownloadJob
+	unsupportedTypes := make(map[string]int)
 	convs := evt.Data.GetConversations()
 	for _, conv := range convs {
 		id := conv.GetID()
@@ -474,6 +484,21 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				continue
 			}
 			text := extractText(wm.GetMessage())
+			if text == unsupportedMessageText && waiter != nil {
+				m := unwrapContent(wm.GetMessage()).ProtoReflect()
+				var fields []string
+				m.Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+					fields = append(fields, string(fd.Name()))
+					return true
+				})
+				if len(m.GetUnknown()) != 0 {
+					fields = append(fields, "unknown fields")
+				}
+				if len(fields) == 0 {
+					fields = append(fields, "empty message")
+				}
+				unsupportedTypes[strings.Join(fields, ", ")]++
+			}
 			if text == "" {
 				continue
 			}
@@ -546,6 +571,9 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 		log.Printf("history insert: %v", err)
 		return
 	}
+	if len(unsupportedTypes) > 0 {
+		log.Printf("unsupported message types in on-demand history: %v", unsupportedTypes)
+	}
 	if len(syncWaiters) > 0 {
 		go func() {
 			a.downloadResyncMedia(mediaDownloads)
@@ -602,11 +630,24 @@ func (a *App) displayName(jid types.JID, push string) string {
 	return jid.User
 }
 
-func extractText(msg *waE2E.Message) string {
-	if msg == nil {
-		return ""
+const unsupportedMessageText = "[unsupported message]"
+
+func unwrapContent(msg *waE2E.Message) *waE2E.Message {
+	for range 8 {
+		unwrapped := events.UnwrapMessage(msg)
+		if child := unwrapped.GetAssociatedChildMessage().GetMessage(); child != nil {
+			msg = child
+		} else if unwrapped != msg {
+			msg = unwrapped
+		} else {
+			break
+		}
 	}
-	m := events.UnwrapMessage(msg)
+	return msg
+}
+
+func extractText(msg *waE2E.Message) string {
+	m := unwrapContent(msg)
 	if m == nil {
 		return ""
 	}
@@ -644,11 +685,34 @@ func extractText(msg *waE2E.Message) string {
 		}
 		return label
 	}
-	if sm := m.GetStickerMessage(); sm != nil {
-		if sm.GetIsAnimated() {
+	if m.GetStickerMessage() != nil {
+		if m.GetStickerMessage().GetIsAnimated() {
 			return "[animated sticker]"
 		}
 		return "[sticker]"
+	}
+	if al := m.GetAlbumMessage(); al != nil {
+		images := int(al.GetExpectedImageCount())
+		videos := int(al.GetExpectedVideoCount())
+		photoSuffix := "s"
+		if images == 1 {
+			photoSuffix = ""
+		}
+		videoSuffix := "s"
+		if videos == 1 {
+			videoSuffix = ""
+		}
+		var parts []string
+		if images > 0 {
+			parts = append(parts, fmt.Sprintf("%d photo%s", images, photoSuffix))
+		}
+		if videos > 0 {
+			parts = append(parts, fmt.Sprintf("%d video%s", videos, videoSuffix))
+		}
+		if len(parts) == 0 {
+			return "[album]"
+		}
+		return "[album: " + strings.Join(parts, ", ") + "]"
 	}
 	if lm := m.GetLocationMessage(); lm != nil {
 		if name := lm.GetName(); name != "" {
@@ -668,7 +732,7 @@ func extractText(msg *waE2E.Message) string {
 		m.GetTemplateMessage() != nil {
 		return "[interactive message]"
 	}
-	return "[unsupported message]"
+	return unsupportedMessageText
 }
 
 func mediaText(label, caption string) string {
