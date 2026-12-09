@@ -27,6 +27,7 @@ WEECHAT_PLUGIN_LICENSE("BSD-2-Clause")
 struct t_weechat_plugin *weechat_plugin = NULL;
 struct t_wassup_config wassup_config;
 struct t_wassup_account *wassup_account = NULL;
+int wassup_unloading = 0;
 
 static int wassup_chats_print_pending = 0;
 static struct json_object *wassup_pending_messages;
@@ -1139,6 +1140,8 @@ wassup_open_file_cb(const void *pointer, void *data, const char *signal,
 
     if (!hashtable)
         return WEECHAT_RC_OK;
+    if (wassup_unloading)
+        return WEECHAT_RC_OK;
     tags = weechat_hashtable_get(hashtable, "_chat_line_tags");
     full_name = weechat_hashtable_get(hashtable, "_buffer_full_name");
     buffer = (full_name && full_name[0])
@@ -1788,6 +1791,7 @@ weechat_plugin_end(struct t_weechat_plugin *plugin)
 {
     (void)plugin;
 
+    wassup_unloading = 1;
     if (wassup_message_timer)
         weechat_unhook(wassup_message_timer);
     if (wassup_pending_messages)

@@ -75,6 +75,7 @@ struct t_wassup_account
 extern struct t_weechat_plugin *weechat_plugin;
 extern struct t_wassup_config wassup_config;
 extern struct t_wassup_account *wassup_account;
+extern int wassup_unloading;
 
 /* weewassup.c */
 struct json_object *wassup_request_new(struct t_wassup_account *account,

@@ -12,6 +12,7 @@
 
 static struct t_gui_buffer *wassup_chat_buffer_create(struct t_wassup_chat *chat);
 static void wassup_chat_apply_visibility(struct t_wassup_chat *chat);
+static void wassup_chat_stop_history(struct t_wassup_chat *chat);
 static int wassup_chat_input_cb(const void *pointer, void *data,
                                 struct t_gui_buffer *buffer,
                                 const char *input);
@@ -1069,6 +1070,8 @@ wassup_buffer_switch_cb(const void *pointer, void *data,
     chat = wassup_chat_from_buffer(buffer);
     if (!chat)
         return WEECHAT_RC_OK;
+    if (wassup_unloading)
+        return WEECHAT_RC_OK;
 
     if (chat->unread > 0)
         wassup_chat_set_title(chat);
@@ -1148,14 +1151,20 @@ wassup_buffers_close_all(struct t_wassup_account *account)
 
     if (!account)
         return;
-    for (chat = account->chats; chat; chat = next)
+    /* Close first, free second: buffer close callbacks and buffer_switch
+     * signals may still run while the chat model is being torn down. */
+    for (chat = account->chats; chat; chat = chat->next_chat)
     {
-        next = chat->next_chat;
         if (chat->buffer)
         {
             weechat_buffer_close(chat->buffer);
             chat->buffer = NULL;
         }
+    }
+    for (chat = account->chats; chat; chat = next)
+    {
+        next = chat->next_chat;
+        wassup_chat_stop_history(chat);
         free(chat->jid);
         free(chat->name);
         free(chat->kind);
