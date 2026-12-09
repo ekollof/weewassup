@@ -559,7 +559,8 @@ wassup_handle_response(struct json_object *obj)
 
     if (!ok)
     {
-        if (cmd && strcmp(cmd, "send") == 0)
+        if (cmd && (strcmp(cmd, "send") == 0 ||
+                    strcmp(cmd, "reply") == 0))
         {
             const char *jid = wassup_jstr(obj, "chat");
             struct t_wassup_chat *chat =
@@ -1313,6 +1314,7 @@ wassup_cmd_help(void)
     wassup_printf("  leave -yes           Leave the current group");
     wassup_printf("  forget -yes          Remove local history (phone unchanged)");
     wassup_printf("  send <text>          Send text to the current chat");
+    wassup_printf("  reply <text>         Reply to the latest incoming message");
     wassup_printf("  react <emoji> [id]   React to a message (default: latest)");
     wassup_printf("  unreact [id]         Remove your reaction");
     wassup_printf("  upload <file> [cap]  Send a file to the current chat");
@@ -1721,6 +1723,44 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             }
         }
     }
+    else if (weechat_strcasecmp(cmd, "reply") == 0)
+    {
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+        }
+        else if (chat->kind && strcmp(chat->kind, "channel") == 0)
+        {
+            wassup_error("WhatsApp channels are read-only");
+        }
+        else if (argc < 3)
+        {
+            wassup_error("usage: /cwassup reply <text>");
+        }
+        else if (!chat->last_in_id || !chat->last_in_id[0])
+        {
+            wassup_error("no incoming message to reply to");
+        }
+        else
+        {
+            request = wassup_request_new(wassup_account, "reply");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
+                json_object_object_add(request, "text",
+                                       json_object_new_string(argv_eol[2]));
+                json_object_object_add(request, "message_id",
+                                       json_object_new_string(chat->last_in_id));
+                if (chat->last_in_sender && chat->last_in_sender[0])
+                    json_object_object_add(
+                        request, "sender",
+                        json_object_new_string(chat->last_in_sender));
+                wassup_request_send(wassup_account, request);
+            }
+        }
+    }
     else if (weechat_strcasecmp(cmd, "send") == 0)
     {
         chat = wassup_command_chat(buffer);
@@ -2086,7 +2126,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
         "history|resync|reparse|create|add|remove|promote|demote|leave|forget|"
-        "send|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
+        "send|reply <text>|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
         "disconnect:   Drop the websocket but keep the paired session\n"
@@ -2107,6 +2147,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "leave -yes:   Leave the current group\n"
         "forget -yes:  Remove this chat and its media from local history only\n"
         "send:         Send text to the current chat\n"
+        "reply:        Reply to the latest incoming message\n"
         "react:        React to a message (default: latest)\n"
         "unreact:      Remove your reaction (default: latest)\n"
         "upload:       Send a file to the current chat\n"
@@ -2119,7 +2160,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
         "history|resync|reparse|create|add|remove|promote|demote|leave|forget|"
-        "send|react|unreact|upload|read|quit|debug|version|help",
+        "send|reply|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 
     weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);

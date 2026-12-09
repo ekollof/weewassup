@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -216,6 +217,38 @@ func TestDeleteAndClearChat(t *testing.T) {
 	chat, err = s.Chat("c")
 	if err != nil || chat.JID != "" {
 		t.Fatalf("DeleteChat chat = %+v, %v", chat, err)
+	}
+}
+
+func TestMessageContent(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if _, err := s.InsertMessage(Message{
+		Chat: "c", ID: "m1", Sender: "s", SenderName: "s", TS: 1,
+		Text: "hello", Raw: []byte{1, 2, 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	text, raw, err := s.MessageContent("c", "m1")
+	if err != nil || text != "hello" || string(raw) != string([]byte{1, 2, 3}) {
+		t.Fatalf("MessageContent() = %q, %v, %v", text, raw, err)
+	}
+}
+
+func TestReplyValidation(t *testing.T) {
+	a := &App{}
+	ctx := context.Background()
+	if err := a.Reply(ctx, "123@s.whatsapp.net", "", "id", ""); err == nil {
+		t.Fatal("empty reply accepted")
+	}
+	if err := a.Reply(ctx, "123@s.whatsapp.net", "hi", "", ""); err == nil {
+		t.Fatal("reply without target accepted")
+	}
+	if err := a.Reply(ctx, "123@newsletter", "hi", "id", ""); err == nil {
+		t.Fatal("channel reply accepted")
 	}
 }
 

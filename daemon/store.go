@@ -389,6 +389,16 @@ UPDATE chats SET unread = 0, last_ts = 0 WHERE jid = ?`, jid); err != nil {
 	return tx.Commit()
 }
 
+// MessageContent returns the stored summary and raw protobuf for a message.
+func (s *Store) MessageContent(chat, id string) (string, []byte, error) {
+	var text string
+	var raw []byte
+	err := s.db.QueryRow(`
+SELECT text, raw_message FROM messages WHERE chat = ? AND id = ?`, chat, id).
+		Scan(&text, &raw)
+	return text, raw, err
+}
+
 func (s *Store) SetChatName(jid, name string) error {
 	if name == "" {
 		return nil

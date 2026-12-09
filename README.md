@@ -14,9 +14,10 @@ maintainable.
 receipts, contact/group names, initial history sync, local history, image /
 video / audio / document download, file upload, `/icat` previews with
 click-to-open, reactions, edits/deletes, view-once markers, group system
-messages (live and in history), group management, mention rendering/highlights,
-read-only WhatsApp channels, presence for focused direct chats, and offline
-re-parsing are implemented. Typing uses WeeChat's built-in typing plugin.
+messages (live and in history), group management, sending quoted replies,
+mention rendering/highlights, read-only WhatsApp channels, presence for focused
+direct chats, and offline re-parsing are implemented. Typing uses WeeChat's
+built-in typing plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -123,6 +124,7 @@ Logout / unlink:
 | `/cwassup leave -yes` | Leave the current group |
 | `/cwassup forget [<name\|jid>] -yes` | Remove a chat and its media from local history only |
 | `/cwassup send <text>` | Send text to the current chat |
+| `/cwassup reply <text>` | Reply to the latest incoming message in the current chat |
 | `/cwassup react <emoji> [id]` | React to a message, defaulting to the latest message in the current chat |
 | `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |
 | `/cwassup upload <file> [caption]` | Send a file to the current chat |

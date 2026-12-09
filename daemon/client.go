@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -319,6 +321,92 @@ func (a *App) SendTyping(ctx context.Context, chat, state string) error {
 	defer cancel()
 	if err := a.cli.SendChatPresence(ctx, jid, presence, types.ChatPresenceMediaText); err != nil {
 		log.Printf("typing %s: %v", chat, err)
+	}
+	return nil
+}
+
+// Reply sends a text message quoting an existing stored message.
+func (a *App) Reply(ctx context.Context, chat, text, targetID, targetSender string) error {
+	if chat == "" {
+		return fmt.Errorf("no chat")
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return fmt.Errorf("empty message")
+	}
+	if targetID == "" {
+		return fmt.Errorf("no message to reply to")
+	}
+	jid, err := parseRecipientJID(chat)
+	if err != nil {
+		return err
+	}
+	if jid.Server == types.NewsletterServer {
+		return fmt.Errorf("WhatsApp channels are read-only")
+	}
+	if a.mock {
+		return a.mockSend(chat, text, jid)
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return errNotPaired
+	}
+	quotedText, raw, err := a.store.MessageContent(chat, targetID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("the message being replied to is no longer stored")
+	}
+	if err != nil {
+		return err
+	}
+	if quotedText == "[deleted]" {
+		return fmt.Errorf("cannot reply to a deleted message")
+	}
+	quoted := &waE2E.Message{}
+	if len(raw) > 0 {
+		if proto.Unmarshal(raw, quoted) != nil {
+			quoted = nil
+		} else if extractText(quoted) == "" && mediaRefFromMessage(quoted) == nil {
+			quoted = nil
+		}
+	}
+	if quoted == nil {
+		quoted = &waE2E.Message{Conversation: proto.String(quotedText)}
+	}
+	ci := &waE2E.ContextInfo{
+		StanzaID:      proto.String(targetID),
+		QuotedMessage: quoted,
+	}
+	if targetSender != "" {
+		ci.Participant = proto.String(targetSender)
+	}
+	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        proto.String(text),
+		ContextInfo: ci,
+	}}
+	resp, err := a.cli.SendMessage(ctx, jid, msg)
+	if err != nil {
+		return err
+	}
+	m := Message{
+		Chat:       chat,
+		ChatName:   a.chatName(chat, ""),
+		ID:         string(resp.ID),
+		Sender:     a.selfJID(),
+		SenderName: "me",
+		TS:         resp.Timestamp.Unix(),
+		Text:       a.messageText(msg),
+		FromMe:     true,
+		IsGroup:    jid.Server == types.GroupServer,
+		Raw:        marshalRaw(msg),
+	}
+	inserted, err := a.store.InsertMessage(m)
+	if err != nil {
+		return err
+	}
+	if inserted {
+		a.hub.broadcast(eventMessage{Event: "message", Message: m})
+		if c, err := a.store.Chat(chat); err == nil {
+			a.hub.broadcast(eventChat{Event: "chat", Chat: c})
+		}
 	}
 	return nil
 }
