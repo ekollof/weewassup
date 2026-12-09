@@ -348,6 +348,7 @@ func (a *App) handleEvent(raw any) {
 		if evt.Name != nil {
 			a.rememberGroup(evt.JID.String(), evt.Name.Name)
 		}
+		a.recordGroupChanges(evt)
 	}
 }
 
@@ -401,6 +402,128 @@ func (a *App) stubParams(params []string) []string {
 		}
 	}
 	return out
+}
+
+// addSystemMessage stores and broadcasts a synthetic group event line.
+func (a *App) addSystemMessage(chat, id, text string, ts int64) {
+	if chat == "" || id == "" || text == "" {
+		return
+	}
+	m := Message{
+		Chat:       chat,
+		ChatName:   a.chatName(chat, ""),
+		ID:         id,
+		Sender:     "system",
+		SenderName: "system",
+		TS:         ts,
+		Text:       text,
+		IsGroup:    true,
+	}
+	inserted, err := a.store.InsertMessage(m)
+	if err != nil {
+		log.Printf("system message %s: %v", chat, err)
+		return
+	}
+	if !inserted {
+		return
+	}
+	a.hub.broadcast(eventMessage{Event: "message", Message: m})
+	if c, err := a.store.Chat(chat); err == nil {
+		a.hub.broadcast(eventChat{Event: "chat", Chat: c})
+	}
+}
+
+// recordGroupChanges turns live group notifications into system lines. The
+// ID is derived from the event timestamp and change so a replayed
+// notification cannot insert the same line twice.
+func (a *App) recordGroupChanges(evt *events.GroupInfo) {
+	chat := evt.JID.String()
+	if chat == "" || !supportedChat(evt.JID) {
+		return
+	}
+	ts := evt.Timestamp
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	base := ts.Unix()
+	add := func(kind, text string) {
+		a.addSystemMessage(chat, fmt.Sprintf("sys-%d-%s", base, kind), text, base)
+	}
+	for _, jid := range evt.Join {
+		text := a.displayName(jid, "") + " joined"
+		if evt.JoinReason == "invite" {
+			text = a.displayName(jid, "") + " joined via invite link"
+		}
+		add("join-"+jid.User, text)
+	}
+	for _, jid := range evt.Leave {
+		add("leave-"+jid.User, a.displayName(jid, "")+" left")
+	}
+	for _, jid := range evt.Promote {
+		add("promote-"+jid.User, a.displayName(jid, "")+" is now an admin")
+	}
+	for _, jid := range evt.Demote {
+		add("demote-"+jid.User, a.displayName(jid, "")+" is no longer an admin")
+	}
+	if evt.Name != nil && evt.Name.Name != "" {
+		add("subject", "group subject changed: "+evt.Name.Name)
+	}
+	if evt.Topic != nil {
+		if evt.Topic.TopicDeleted {
+			add("topic", "group description removed")
+		} else if evt.Topic.Topic != "" {
+			add("topic", "group description changed")
+		}
+	}
+	if evt.Locked != nil {
+		if evt.Locked.IsLocked {
+			add("locked", "only admins can edit group info")
+		} else {
+			add("locked", "all members can edit group info")
+		}
+	}
+	if evt.Announce != nil {
+		if evt.Announce.IsAnnounce {
+			add("announce", "only admins can send messages")
+		} else {
+			add("announce", "all members can send messages")
+		}
+	}
+	if evt.Ephemeral != nil {
+		if evt.Ephemeral.IsEphemeral {
+			add("ephemeral", "disappearing messages set to "+
+				formatTimer(evt.Ephemeral.DisappearingTimer))
+		} else {
+			add("ephemeral", "disappearing messages turned off")
+		}
+	}
+	if evt.MembershipApprovalMode != nil {
+		if evt.MembershipApprovalMode.IsJoinApprovalRequired {
+			add("approval", "membership approval turned on")
+		} else {
+			add("approval", "membership approval turned off")
+		}
+	}
+	if evt.NewInviteLink != nil {
+		add("invite", "group invite link changed")
+	}
+	if evt.Delete != nil && evt.Delete.Deleted {
+		add("delete", "group deleted")
+	}
+}
+
+func formatTimer(seconds uint32) string {
+	d := time.Duration(seconds) * time.Second
+	switch {
+	case d >= 24*time.Hour && d%(24*time.Hour) == 0:
+		return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+	case d >= time.Hour && d%time.Hour == 0:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	case d >= time.Minute && d%time.Minute == 0:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	default:
+		return fmt.Sprintf("%ds", seconds)
+	}
 }
 
 func (a *App) onMessage(evt *events.Message) {

@@ -14,8 +14,8 @@ maintainable.
 receipts, contact/group names, initial history sync, local history, image /
 video / audio / document download, file upload, `/icat` previews with
 click-to-open, reactions, edits/deletes, view-once markers, group system
-messages in history, and offline re-parsing are implemented. Typing and
-presence are not yet.
+messages (live and in history), and offline re-parsing are implemented.
+Typing and presence are not yet.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban

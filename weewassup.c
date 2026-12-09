@@ -395,7 +395,8 @@ wassup_handle_message(struct json_object *obj)
             wassup_chat_update(wassup_account, jid, NULL, "group", -1, ts);
     }
 
-    if (!from_me && chat->buffer && weechat_current_buffer() == chat->buffer)
+    if (!from_me && !(sender_name && strcmp(sender_name, "system") == 0) &&
+        chat->buffer && weechat_current_buffer() == chat->buffer)
         wassup_chat_send_read(chat);
 }
 

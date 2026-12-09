@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -91,6 +93,52 @@ func TestSetMessageEdit(t *testing.T) {
 	}
 	if rows[0].Text != "after" || string(rows[0].Raw) != string([]byte{4, 5}) {
 		t.Fatalf("edited row = %+v", rows[0])
+	}
+}
+
+func TestRecordGroupChanges(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	a := &App{store: s, hub: newHub()}
+	group := types.NewJID("123", types.GroupServer)
+	alice := types.NewJID("456", types.DefaultUserServer)
+	evt := &events.GroupInfo{
+		JID:       group,
+		Timestamp: time.Unix(1000, 0),
+		Join:      []types.JID{alice},
+		Promote:   []types.JID{alice},
+		Name:      &types.GroupName{Name: "New name"},
+		Ephemeral: &types.GroupEphemeral{IsEphemeral: true, DisappearingTimer: 86400},
+	}
+	a.recordGroupChanges(evt)
+	msgs, err := s.Messages(group.String(), 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"456 joined",
+		"456 is now an admin",
+		"group subject changed: New name",
+		"disappearing messages set to 1d",
+	}
+	if len(msgs) != len(want) {
+		t.Fatalf("got %d system messages: %+v", len(msgs), msgs)
+	}
+	for i, text := range want {
+		if msgs[i].Text != text || msgs[i].SenderName != "system" {
+			t.Fatalf("message %d = %+v, want %q", i, msgs[i], text)
+		}
+	}
+	a.recordGroupChanges(evt)
+	again, err := s.Messages(group.String(), 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again) != len(want) {
+		t.Fatalf("replayed event inserted duplicates: %+v", again)
 	}
 }
 
