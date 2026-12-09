@@ -20,6 +20,7 @@ type Message struct {
 	Text       string `json:"text"`
 	FromMe     bool   `json:"from_me"`
 	IsGroup    bool   `json:"is_group"`
+	Reactions  string `json:"reactions,omitempty"`
 
 	MediaKind string `json:"media_kind,omitempty"`
 	MediaPath string `json:"media_path,omitempty"`
@@ -87,6 +88,14 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_chat_ts ON messages(chat, ts);
 CREATE INDEX IF NOT EXISTS chats_last_ts ON chats(last_ts);
+CREATE TABLE IF NOT EXISTS reactions (
+    chat       TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    reactor    TEXT NOT NULL,
+    emoji      TEXT NOT NULL,
+    ts         INTEGER NOT NULL,
+    PRIMARY KEY (chat, message_id, reactor)
+);
 `)
 	if err != nil {
 		return err
@@ -202,36 +211,35 @@ func (s *Store) InsertBatch(msgs []Message) (int, error) {
 	}
 	inserted := 0
 	for _, m := range msgs {
-		ok, err := s.insertMessageTx(tx, m)
-		if err != nil {
-			tx.Rollback()
-			return inserted, err
+		if m.Text != "" {
+			ok, err := s.insertMessageTx(tx, m)
+			if err != nil {
+				tx.Rollback()
+				return inserted, err
+			}
+			if ok {
+				inserted++
+				continue
+			}
 		}
-		if ok {
-			inserted++
-		} else {
-			// On-demand history sync can repair a sender that an earlier
-			// blob lost (groups sometimes arrive with no participant).
-			_, err = tx.Exec(`
+		// A bodyless entry can still identify the participant of a saved
+		// group message. Update the existing row without inserting a line.
+		_, err = tx.Exec(`
 UPDATE messages
 SET sender = CASE WHEN is_group = 1 AND sender = chat THEN ?1 ELSE sender END,
     sender_name = CASE WHEN ?2 <> '' THEN ?2
                        WHEN sender = chat AND ?1 <> chat AND
                             (sender_name = chat OR sender_name = substr(chat, 1, instr(chat, '@') - 1))
-                       THEN '' ELSE sender_name END,
-    text = CASE WHEN text = ?5 AND ?6 <> '' THEN ?6 ELSE text END
+                       THEN '' ELSE sender_name END
 WHERE chat = ?3 AND id = ?4 AND ?1 <> ''
   AND ((is_group = 1 AND sender = chat AND ?1 <> chat)
        OR (sender = ?1 AND ?2 <> '' AND (sender_name = ''
            OR sender_name = substr(sender, 1, instr(sender, '@') - 1)
-           OR (sender_name <> '' AND sender_name NOT GLOB '*[^0-9]*')))
-       OR (text = ?5 AND ?6 <> ''))`,
-				m.Sender, m.SenderName, m.Chat, m.ID, unsupportedMessageText,
-				m.Text)
-			if err != nil {
-				tx.Rollback()
-				return inserted, err
-			}
+           OR (sender_name <> '' AND sender_name NOT GLOB '*[^0-9]*'))))`,
+			m.Sender, m.SenderName, m.Chat, m.ID)
+		if err != nil {
+			tx.Rollback()
+			return inserted, err
 		}
 	}
 	return inserted, tx.Commit()
@@ -329,14 +337,14 @@ func (s *Store) SetChatName(jid, name string) error {
 // Messages returns up to limit messages for chat, oldest first. When before
 // is non-zero only messages with ts < before are returned.
 func (s *Store) Messages(chat string, limit int, before int64) ([]Message, error) {
-	return s.messages(chat, limit, before, false)
+	return s.messages(chat, limit, before, false, false)
 }
 
-func (s *Store) UnsupportedMessages(chat string, limit int) ([]Message, error) {
-	return s.messages(chat, limit, 0, true)
+func (s *Store) MessagesNeedingCopies(chat string, limit int, downloadMedia bool) ([]Message, error) {
+	return s.messages(chat, limit, 0, true, downloadMedia)
 }
 
-func (s *Store) messages(chat string, limit int, before int64, unsupportedOnly bool) ([]Message, error) {
+func (s *Store) messages(chat string, limit int, before int64, copiesOnly, downloadMedia bool) ([]Message, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 50
 	}
@@ -346,12 +354,14 @@ func (s *Store) messages(chat string, limit int, before int64, unsupportedOnly b
 	                            sender_name = substr(chat, 1, instr(chat, '@') - 1))
 	                  THEN '' ELSE sender_name END,
 	             ts, text, from_me, is_group,
-	             media_kind, media_path, media_mime, media_name, media_size
-	      FROM messages WHERE chat = ?`
+	             media_kind, media_path, media_mime, media_name, media_size, ` + reactionSummarySQL + `
+	      FROM messages m WHERE chat = ?`
 	args := []any{chat}
-	if unsupportedOnly {
-		q += ` AND text = ? AND id <> ''`
-		args = append(args, unsupportedMessageText)
+	if copiesOnly {
+		q += ` AND id <> '' AND (from_me = 1 OR (sender <> '' AND (is_group = 0 OR sender <> chat)))
+		      AND (text = ? OR
+		      (? AND media_kind = 'image' AND media_path = '' AND media_size <= ?))`
+		args = append(args, unsupportedMessageText, downloadMedia, maxMediaBytes)
 	}
 	if before > 0 {
 		q += ` AND ts < ?`
@@ -371,7 +381,7 @@ func (s *Store) messages(chat string, limit int, before int64, unsupportedOnly b
 		if err := rows.Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS,
 			&m.Text, &fromMe, &isGroup,
 			&m.MediaKind, &m.MediaPath, &m.MediaMIME, &m.MediaName,
-			&m.MediaSize); err != nil {
+			&m.MediaSize, &m.Reactions); err != nil {
 			return nil, err
 		}
 		m.FromMe = fromMe != 0
@@ -433,14 +443,15 @@ func (s *Store) Stats() (chats int, messages int) {
 	return
 }
 
-// LatestMessage returns the newest stored message for a chat.
-func (s *Store) LatestMessage(chat string) (Message, error) {
+// LatestHistoryAnchor returns the newest known message that can anchor a history request.
+func (s *Store) LatestHistoryAnchor(chat string) (Message, error) {
 	var m Message
 	var fromMe, isGroup int
 	err := s.db.QueryRow(`
 SELECT chat, id, sender, sender_name, ts, text, from_me, is_group,
        media_kind, media_path, media_mime, media_name, media_size
-FROM messages WHERE chat = ? ORDER BY ts DESC LIMIT 1`, chat).
+FROM messages WHERE chat = ? AND id <> '' AND text <> ?
+ORDER BY ts DESC LIMIT 1`, chat, unsupportedMessageText).
 		Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS, &m.Text,
 			&fromMe, &isGroup, &m.MediaKind, &m.MediaPath, &m.MediaMIME,
 			&m.MediaName, &m.MediaSize)
@@ -464,26 +475,6 @@ func (s *Store) SetMessageText(chat, id, text string) error {
 UPDATE messages SET text = ? WHERE chat = ? AND id = ? AND text = ?`,
 		text, chat, id, unsupportedMessageText)
 	return err
-}
-
-// ChatsWithUnsupported lists chats that still contain placeholder messages.
-func (s *Store) ChatsWithUnsupported() ([]string, error) {
-	rows, err := s.db.Query(`
-SELECT DISTINCT chat FROM messages WHERE text = ? AND id <> ''`,
-		unsupportedMessageText)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var chat string
-		if err := rows.Scan(&chat); err != nil {
-			return nil, err
-		}
-		out = append(out, chat)
-	}
-	return out, rows.Err()
 }
 
 // SetMedia records a downloaded file for an existing message.

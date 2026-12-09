@@ -380,7 +380,8 @@ wassup_handle_message(struct json_object *obj)
             wassup_set_string(&chat->last_in_sender, sender);
         chat->last_in_ts = ts;
     }
-    wassup_chat_print(chat, ts, from_me, sender_name, text, 0);
+    wassup_chat_print(chat, ts, from_me, sender_name, text, id,
+                      wassup_jstr(obj, "reactions"), 0);
     if (media_path && media_path[0])
         wassup_chat_print_media(chat, media_path, media_mime, media_name,
                                 media_size);
@@ -727,6 +728,33 @@ wassup_handle_event(struct json_object *obj, const char *event)
     else if (strcmp(event, "message") == 0)
     {
         wassup_dispatch_message(obj);
+    }
+    else if (strcmp(event, "reactions") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+        const char *id = wassup_jstr(obj, "id");
+        const char *reactions = wassup_jstr(obj, "reactions");
+        struct t_wassup_chat *chat =
+            wassup_chat_search(wassup_account, jid);
+
+        if (wassup_pending_messages && jid && id)
+        {
+            size_t i;
+
+            for (i = 0; i < json_object_array_length(wassup_pending_messages); i++)
+            {
+                struct json_object *pending =
+                    json_object_array_get_idx(wassup_pending_messages, i);
+                const char *pending_chat = wassup_jstr(pending, "chat");
+                const char *pending_id = wassup_jstr(pending, "id");
+
+                if (pending_chat && pending_id && strcmp(pending_chat, jid) == 0 &&
+                    strcmp(pending_id, id) == 0)
+                    json_object_object_add(pending, "reactions",
+                                           json_object_new_string(reactions ? reactions : ""));
+            }
+        }
+        wassup_chat_update_reactions(chat, id, wassup_jstr(obj, "text"), reactions);
     }
     else if (strcmp(event, "media") == 0)
     {
@@ -1099,6 +1127,8 @@ wassup_cmd_help(void)
     wassup_printf("  history [count]      Load local history into the current chat");
     wassup_printf("  resync [count]       Re-fetch recent history from the phone");
     wassup_printf("  send <text>          Send text to the current chat");
+    wassup_printf("  react <emoji> [id]   React to a message (default: latest)");
+    wassup_printf("  unreact [id]         Remove your reaction");
     wassup_printf("  upload <file> [cap]  Send a file to the current chat");
     wassup_printf("  read                 Mark the current chat read");
     wassup_printf("  quit                 Stop weewassupd");
@@ -1339,6 +1369,35 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_error("usage: /cwassup send <text>");
         else
             wassup_chat_send_text(chat, argv_eol[2]);
+    }
+    else if (weechat_strcasecmp(cmd, "react") == 0 ||
+             weechat_strcasecmp(cmd, "unreact") == 0)
+    {
+        int add = weechat_strcasecmp(cmd, "react") == 0;
+        int id_arg = add ? 3 : 2;
+
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+            return WEECHAT_RC_OK;
+        }
+        if ((add && argc < 3) || argc > id_arg + 1)
+        {
+            wassup_error("usage: %s", add ? "/cwassup react <emoji> [id]"
+                                          : "/cwassup unreact [id]");
+            return WEECHAT_RC_OK;
+        }
+        request = wassup_request_new(wassup_account, add ? "react" : "unreact");
+        if (request)
+        {
+            json_object_object_add(request, "chat", json_object_new_string(chat->jid));
+            if (add)
+                json_object_object_add(request, "text", json_object_new_string(argv[2]));
+            if (argc > id_arg)
+                json_object_object_add(request, "message_id", json_object_new_string(argv[id_arg]));
+            wassup_request_send(wassup_account, request);
+        }
     }
     else if (weechat_strcasecmp(cmd, "upload") == 0)
     {
@@ -1626,7 +1685,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|resync|send|upload|read|quit|debug|version|help",
+        "history|resync|send|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
         "disconnect:   Drop the websocket but keep the paired session\n"
@@ -1639,6 +1698,8 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "history:      Load local history into the current chat\n"
         "resync:       Re-fetch recent history from the phone\n"
         "send:         Send text to the current chat\n"
+        "react:        React to a message (default: latest)\n"
+        "unreact:      Remove your reaction (default: latest)\n"
         "upload:       Send a file to the current chat\n"
         "read:         Mark the current chat as read\n"
         "quit:         Stop weewassupd\n"
@@ -1648,7 +1709,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|resync|send|upload|read|quit|debug|version|help",
+        "history|resync|send|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 
     weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);

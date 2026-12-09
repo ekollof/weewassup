@@ -113,6 +113,9 @@ func (a *App) queueDownload(message Message, ref *mediaRef) bool {
 				message.MediaPath = media.Path
 				message.MediaSize = media.Size
 			}
+			if stored, err := a.store.reactionTarget(chat, id); err == nil {
+				message.Reactions = stored.Reactions
+			}
 			a.hub.broadcast(eventMessage{Event: "message", Message: message})
 		} else if media != nil {
 			a.hub.broadcast(media)
@@ -161,6 +164,14 @@ func (a *App) downloadMedia(ctx context.Context, chat, id string, ref *mediaRef)
 	if a.cli == nil {
 		return nil
 	}
+	var cached string
+	if err := a.store.db.QueryRowContext(ctx,
+		"SELECT media_path FROM messages WHERE chat = ? AND id = ?", chat, id,
+	).Scan(&cached); err == nil && cached != "" {
+		if st, err := os.Stat(cached); err == nil && st.Mode().IsRegular() {
+			return nil
+		}
+	}
 	data, err := a.cli.Download(ctx, ref.Download)
 	if err != nil {
 		log.Printf("media download %s/%s: %v", chat, id, err)
@@ -189,12 +200,21 @@ func (a *App) writeMedia(chat, id string, ref *mediaRef, data []byte) (string, e
 	}
 	ext := mediaExtension(ref.MIME, ref.Name, ref.Kind)
 	path := filepath.Join(dir, safeComponent(id)+ext)
-	tmp := path + ".part"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.CreateTemp(dir, ".download-*.part")
+	if err != nil {
 		return "", err
 	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return "", writeErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
 		return "", err
 	}
 	return path, nil

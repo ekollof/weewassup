@@ -135,3 +135,66 @@ func TestHistoryRepairsUnsupportedMessage(t *testing.T) {
 		t.Fatalf("history after replay = %+v, %v", got, err)
 	}
 }
+
+func TestHistoryAnchorSkipsUnsupportedMessage(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	const chat = "120363000000000001@g.us"
+	_, err = s.InsertBatch([]Message{
+		{Chat: chat, ID: "visible", TS: 1, Text: "ordinary message"},
+		{Chat: chat, ID: "placeholder", TS: 2, Text: unsupportedMessageText},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LatestHistoryAnchor(chat)
+	if err != nil || got.ID != "visible" {
+		t.Fatalf("history anchor = %q, %v", got.ID, err)
+	}
+}
+
+func TestMessageCopiesIncludeOnlyUncachedImagesAndPlaceholders(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	const chat = "120363000000000001@g.us"
+	const sender = "15551230001@s.whatsapp.net"
+	_, err = s.InsertBatch([]Message{
+		{Chat: chat, ID: "missing", Sender: chat, IsGroup: true, TS: 1, Text: "[image]", MediaKind: "image", MediaSize: 1024},
+		{Chat: chat, ID: "saved", TS: 2, Text: "[image]", MediaKind: "image", MediaPath: "/cached.jpg"},
+		{Chat: chat, ID: "large", Sender: sender, TS: 3, Text: "[image]", MediaKind: "image", MediaSize: maxMediaBytes + 1},
+		{Chat: chat, ID: "unknown", Sender: sender, TS: 4, Text: unsupportedMessageText},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.MessagesNeedingCopies(chat, 10, true)
+	if err != nil || len(got) != 1 || got[0].ID != "unknown" {
+		t.Fatalf("messages needing copies before sender repair = %+v, %v", got, err)
+	}
+	inserted, err := s.InsertBatch([]Message{
+		{Chat: chat, ID: "missing", Sender: sender},
+		{Chat: chat, ID: "never-saved", Sender: sender},
+	})
+	if err != nil || inserted != 0 {
+		t.Fatalf("bodyless history replay = %d inserted, %v", inserted, err)
+	}
+	got, err = s.MessagesNeedingCopies(chat, 10, true)
+	if err != nil || len(got) != 2 || got[0].ID != "missing" || got[1].ID != "unknown" {
+		t.Fatalf("messages needing copies = %+v, %v", got, err)
+	}
+	if got[0].Sender != sender || got[0].Text != "[image]" {
+		t.Fatalf("bodyless history did not preserve the image and repair its sender: %+v", got[0])
+	}
+	got, err = s.MessagesNeedingCopies(chat, 10, false)
+	if err != nil || len(got) != 1 || got[0].ID != "unknown" {
+		t.Fatalf("messages needing copies with downloads disabled = %+v, %v", got, err)
+	}
+}

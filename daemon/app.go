@@ -31,6 +31,7 @@ type App struct {
 	dlSem          chan struct{}
 	mediaEnabled   bool
 	namesMu        sync.Mutex
+	reactionsMu    sync.Mutex
 	syncMu         sync.Mutex
 	syncWait       map[string]chan struct{}
 	contactMu      sync.Mutex
@@ -40,13 +41,14 @@ type App struct {
 	cli       *whatsmeow.Client
 	cliMu     sync.Mutex // serializes connect / pair / logout
 
-	mu              sync.Mutex
-	state           string
-	me              string
-	qrCancel        context.CancelFunc
-	groupName       map[string]string
-	groupInfoLoaded map[string]bool
-	groupBusy       map[string]bool
+	mu                 sync.Mutex
+	state              string
+	me                 string
+	qrCancel           context.CancelFunc
+	groupName          map[string]string
+	groupInfoLoaded    map[string]bool
+	groupAnnouncements map[string]bool
+	groupBusy          map[string]bool
 
 	listener net.Listener
 	closed   chan struct{}
@@ -62,19 +64,20 @@ func NewApp(socketPath, stateDir string, mock bool) (*App, error) {
 		return nil, fmt.Errorf("open history store: %w", err)
 	}
 	a := &App{
-		socketPath:      socketPath,
-		stateDir:        stateDir,
-		mock:            mock,
-		hub:             newHub(),
-		store:           st,
-		dlSem:           make(chan struct{}, 2),
-		mediaEnabled:    true,
-		state:           "idle",
-		groupName:       make(map[string]string),
-		groupInfoLoaded: make(map[string]bool),
-		groupBusy:       make(map[string]bool),
-		syncWait:        make(map[string]chan struct{}),
-		closed:          make(chan struct{}),
+		socketPath:         socketPath,
+		stateDir:           stateDir,
+		mock:               mock,
+		hub:                newHub(),
+		store:              st,
+		dlSem:              make(chan struct{}, 2),
+		mediaEnabled:       true,
+		state:              "idle",
+		groupName:          make(map[string]string),
+		groupInfoLoaded:    make(map[string]bool),
+		groupAnnouncements: make(map[string]bool),
+		groupBusy:          make(map[string]bool),
+		syncWait:           make(map[string]chan struct{}),
+		closed:             make(chan struct{}),
 	}
 	if mock {
 		a.state = "connected"
@@ -290,6 +293,16 @@ func (a *App) handle(c *wsClient, req request) {
 	case "send":
 		resp.Chat = req.Chat
 		err = a.Send(ctx, req.Chat, req.Text)
+	case "react", "unreact":
+		resp.Chat = req.Chat
+		emoji := req.Text
+		if req.Cmd == "unreact" {
+			emoji = ""
+		} else if emoji == "" {
+			err = fmt.Errorf("no emoji supplied")
+			break
+		}
+		err = a.sendReaction(ctx, req.Chat, req.MessageID, emoji)
 	case "upload":
 		err = a.Upload(ctx, req.Chat, req.Path, req.Caption)
 	case "read":
@@ -339,7 +352,7 @@ func (a *App) Resync(ctx context.Context, chat string, count int) error {
 	if count <= 0 || count > 200 {
 		count = 50
 	}
-	latest, err := a.store.LatestMessage(chat)
+	latest, err := a.store.LatestHistoryAnchor(chat)
 	if err != nil {
 		return fmt.Errorf("no local message to anchor on: %w", err)
 	}
@@ -367,12 +380,14 @@ func (a *App) Resync(ctx context.Context, chat string, count int) error {
 		Timestamp: time.Unix(latest.TS, 0),
 	}
 	msg := a.cli.BuildHistorySyncRequest(info, count)
+	requested := make(map[string]struct{})
+	a.requestMessageCopies(ctx, jid, count, requested)
 	if _, err := a.cli.SendPeerMessage(ctx, msg); err != nil {
 		return err
 	}
 	select {
 	case <-ch:
-		a.requestUnsupportedMessages(ctx, jid, count)
+		a.requestMessageCopies(ctx, jid, count, requested)
 		// Give placeholder responses and follow-up chunks a moment to land
 		// before the plugin clears and reloads the visible history.
 		time.Sleep(2 * time.Second)
@@ -382,14 +397,24 @@ func (a *App) Resync(ctx context.Context, chat string, count int) error {
 	}
 }
 
-// Request individual copies of messages that history sync could not decode.
-func (a *App) requestUnsupportedMessages(ctx context.Context, chat types.JID, count int) {
-	messages, err := a.store.UnsupportedMessages(chat.String(), count)
+// Request individual copies for unreadable messages or uncached images.
+func (a *App) requestMessageCopies(ctx context.Context, chat types.JID, count int, requested map[string]struct{}) {
+	if len(requested) >= count {
+		return
+	}
+	messages, err := a.store.MessagesNeedingCopies(chat.String(), count, a.mediaEnabled)
 	if err != nil {
 		return
 	}
 	var request *waE2E.Message
+	var pending []string
 	for _, m := range messages {
+		if len(requested)+len(pending) >= count {
+			break
+		}
+		if _, ok := requested[m.ID]; ok {
+			continue
+		}
 		var sender types.JID
 		if !m.FromMe {
 			sender, err = parseJID(m.Sender)
@@ -398,6 +423,7 @@ func (a *App) requestUnsupportedMessages(ctx context.Context, chat types.JID, co
 			}
 		}
 		part := a.cli.BuildUnavailableMessageRequest(chat, sender, m.ID)
+		pending = append(pending, m.ID)
 		if request == nil {
 			request = part
 			continue
@@ -408,8 +434,11 @@ func (a *App) requestUnsupportedMessages(ctx context.Context, chat types.JID, co
 			target.PlaceholderMessageResendRequest, extra.PlaceholderMessageResendRequest...)
 	}
 	if request != nil {
+		for _, id := range pending {
+			requested[id] = struct{}{}
+		}
 		if _, err := a.cli.SendPeerMessage(ctx, request); err != nil {
-			log.Printf("failed to request copies of unsupported messages")
+			log.Printf("failed to request message copies")
 		}
 	}
 }
@@ -529,25 +558,6 @@ func (a *App) syncContacts() {
 	}
 	a.refreshVerifiedNames()
 	a.refreshChatNames()
-	go a.repairUnsupportedAll()
-}
-
-// repairUnsupportedAll asks the phone for individual copies of placeholder
-// messages so album/other unsupported containers can be replaced by summaries.
-func (a *App) repairUnsupportedAll() {
-	chats, err := a.store.ChatsWithUnsupported()
-	if err != nil || len(chats) == 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	for _, chat := range chats {
-		jid, err := parseJID(chat)
-		if err != nil {
-			continue
-		}
-		a.requestUnsupportedMessages(ctx, jid, 100)
-	}
 }
 
 // refreshVerifiedNames asks the server for profiles of unresolved chats and
@@ -697,6 +707,9 @@ func (a *App) ensureGroup(jid string) {
 			return
 		}
 		loaded = true
+		a.mu.Lock()
+		a.groupAnnouncements[jid] = info.IsAnnounce && info.IsDefaultSubGroup
+		a.mu.Unlock()
 		a.rememberGroup(jid, info.Name)
 		// GetGroupInfo also populates whatsmeow's LID-to-phone mappings for
 		// participants. Revisit stored sender names now that those mappings

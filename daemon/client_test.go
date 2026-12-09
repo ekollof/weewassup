@@ -16,6 +16,9 @@ func TestExtractText(t *testing.T) {
 		want string
 	}{
 		{"conversation", &waE2E.Message{Conversation: proto.String("hello")}, "hello"},
+		{"history share notice", &waE2E.Message{
+			MessageHistoryNotice: &waE2E.MessageHistoryNotice{},
+		}, "[chat history shared]"},
 		{"associated child", &waE2E.Message{
 			AssociatedChildMessage: &waE2E.FutureProofMessage{
 				Message: &waE2E.Message{Conversation: proto.String("wrapped text")},

@@ -113,6 +113,8 @@ Logout / unlink:
 | `/cwassup history [count]` | Load local history into the current chat |
 | `/cwassup resync [count]` | Re-fetch recent history from the phone; repairs sender names |
 | `/cwassup send <text>` | Send text to the current chat |
+| `/cwassup react <emoji> [id]` | React to a message, defaulting to the latest message in the current chat |
+| `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |
 | `/cwassup upload <file> [caption]` | Send a file to the current chat |
 | `/cwassup read` | Mark the current chat read |
 | `/cwassup quit` | Stop `weewassupd` |

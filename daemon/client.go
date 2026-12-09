@@ -355,7 +355,13 @@ func (a *App) onMessage(evt *events.Message) {
 	if evt.IsEdit || !supportedChat(info.Chat) {
 		return
 	}
+	if a.handleReaction(evt) {
+		return
+	}
 	text := extractText(evt.Message)
+	if text == unsupportedMessageText {
+		log.Printf("unsupported incoming message: %s", unsupportedFields(evt.Message))
+	}
 	if text == "" {
 		return
 	}
@@ -418,8 +424,8 @@ func (a *App) onMessage(evt *events.Message) {
 		if text != "" && text != unsupportedMessageText {
 			_ = a.store.SetMessageText(chat, info.ID, text)
 		}
-		if media != nil && !info.IsFromMe {
-			a.queueDownload(m, media)
+		if media != nil && (evt.UnavailableRequestID != "" || !info.IsFromMe) {
+			go a.downloadResyncMedia([]mediaDownloadJob{{chat: chat, id: info.ID, ref: media}})
 		}
 		return
 	}
@@ -427,6 +433,9 @@ func (a *App) onMessage(evt *events.Message) {
 		if err := a.store.AddUnread(chat, 1); err != nil {
 			log.Printf("unread: %v", err)
 		}
+	}
+	if stored, err := a.store.reactionTarget(chat, m.ID); err == nil {
+		m.Reactions = stored.Reactions
 	}
 	if media == nil || info.IsFromMe || !a.queueDownload(m, media) {
 		a.hub.broadcast(eventMessage{Event: "message", Message: m})
@@ -483,23 +492,23 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			if wm == nil || wm.GetKey() == nil {
 				continue
 			}
+			a.ingestHistoryReactions(jid, wm)
 			text := extractText(wm.GetMessage())
-			if text == unsupportedMessageText && waiter != nil {
-				m := unwrapContent(wm.GetMessage()).ProtoReflect()
-				var fields []string
-				m.Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
-					fields = append(fields, string(fd.Name()))
-					return true
-				})
-				if len(m.GetUnknown()) != 0 {
-					fields = append(fields, "unknown fields")
-				}
-				if len(fields) == 0 {
-					fields = append(fields, "empty message")
-				}
-				unsupportedTypes[strings.Join(fields, ", ")]++
+			if text == unsupportedMessageText {
+				unsupportedTypes[unsupportedFields(wm.GetMessage())]++
+			}
+			key := wm.GetKey()
+			sender := key.GetParticipant()
+			if sender == "" {
+				sender = wm.GetParticipant()
 			}
 			if text == "" {
+				if isGroup && !key.GetFromMe() && key.GetID() != "" {
+					if participant, err := parseJID(sender); err == nil &&
+						(participant.Server == types.DefaultUserServer || participant.Server == types.HiddenUserServer) {
+						batch = append(batch, Message{Chat: chat, ID: key.GetID(), Sender: sender})
+					}
+				}
 				continue
 			}
 			media := mediaRefFromMessage(wm.GetMessage())
@@ -510,11 +519,6 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				mediaMIME = media.MIME
 				mediaName = media.Name
 				mediaSize = int64(media.Size)
-			}
-			key := wm.GetKey()
-			sender := key.GetParticipant()
-			if sender == "" {
-				sender = wm.GetParticipant()
 			}
 			if sender == "" {
 				sender = chat
@@ -572,7 +576,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 		return
 	}
 	if len(unsupportedTypes) > 0 {
-		log.Printf("unsupported message types in on-demand history: %v", unsupportedTypes)
+		log.Printf("unsupported message types in history: %v", unsupportedTypes)
 	}
 	if len(syncWaiters) > 0 {
 		go func() {
@@ -632,6 +636,22 @@ func (a *App) displayName(jid types.JID, push string) string {
 
 const unsupportedMessageText = "[unsupported message]"
 
+func unsupportedFields(msg *waE2E.Message) string {
+	m := unwrapContent(msg).ProtoReflect()
+	var fields []string
+	m.Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		fields = append(fields, string(fd.Name()))
+		return true
+	})
+	if len(m.GetUnknown()) != 0 {
+		fields = append(fields, "unknown fields")
+	}
+	if len(fields) == 0 {
+		return "empty message"
+	}
+	return strings.Join(fields, ", ")
+}
+
 func unwrapContent(msg *waE2E.Message) *waE2E.Message {
 	for range 8 {
 		unwrapped := events.UnwrapMessage(msg)
@@ -651,7 +671,8 @@ func extractText(msg *waE2E.Message) string {
 	if m == nil {
 		return ""
 	}
-	if m.GetProtocolMessage() != nil || m.GetReactionMessage() != nil {
+	if m.GetProtocolMessage() != nil || m.GetReactionMessage() != nil ||
+		m.GetEncReactionMessage() != nil {
 		return ""
 	}
 	if t := m.GetConversation(); t != "" {
@@ -661,6 +682,9 @@ func extractText(msg *waE2E.Message) string {
 		if e.GetText() != "" {
 			return e.GetText()
 		}
+	}
+	if m.GetMessageHistoryNotice() != nil {
+		return "[chat history shared]"
 	}
 	if im := m.GetImageMessage(); im != nil {
 		return mediaText("[image]", im.GetCaption())
