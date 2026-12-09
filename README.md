@@ -114,6 +114,7 @@ Logout / unlink:
 | `/cwassup status` | Connection, account and local database counts |
 | `/cwassup chats` | List known chats |
 | `/cwassup names` | Refresh DM names from contacts |
+| `/cwassup contacts` | Pick a contact and start/open a direct chat |
 | `/cwassup syncstate` | Force a full replay of deleted/muted/archived chat state |
 | `/cwassup info` | Show chat type, flags, disappearing timer and group details |
 | `/cwassup open [<name\|jid\|phone>]` | Open a chat; picker when empty or ambiguous |
@@ -184,7 +185,9 @@ has no name.
 
 `/cwassup open` opens a known chat directly when the name, JID or phone number
 is unambiguous. With no argument, or when several chats match a partial name,
-it opens a picker instead of choosing one arbitrarily.
+it opens a picker instead of choosing one arbitrarily. `/cwassup contacts`
+shows the address book in a picker so a direct chat can be started with
+someone who has no local history yet.
 
 Typing notifications go through WeeChat's typing plugin. Incoming composing
 and paused states appear in the `typing` bar item, and your own typing in a

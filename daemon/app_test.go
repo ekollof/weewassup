@@ -618,6 +618,27 @@ func TestPinTargets(t *testing.T) {
 	}
 }
 
+func TestContactsMock(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	for _, c := range []Chat{
+		{JID: "a@s.whatsapp.net", Name: "Alice", Kind: "dm"},
+		{JID: "120363000000000001@g.us", Name: "Group", Kind: "group"},
+	} {
+		if err := s.UpsertChat(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{mock: true, store: s}
+	contacts, err := a.Contacts(context.Background())
+	if err != nil || len(contacts) != 1 || contacts[0].Name != "Alice" {
+		t.Fatalf("Contacts() = %+v, %v", contacts, err)
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {
