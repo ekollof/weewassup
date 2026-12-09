@@ -85,6 +85,31 @@ func TestMockGroupMembers(t *testing.T) {
 	}
 }
 
+func TestChatInfo(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	group := "120363000000000001@g.us"
+	for _, m := range []Message{
+		{Chat: group, ID: "1", Sender: "1@s.whatsapp.net", SenderName: "Alice", Text: "hi", IsGroup: true},
+		{Chat: group, ID: "2", Sender: "2@s.whatsapp.net", SenderName: "Bob", Text: "yo", IsGroup: true},
+	} {
+		if _, err := s.InsertMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{mock: true, store: s}
+	info, err := a.ChatInfo(context.Background(), group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Kind != "group" || info.Members != 2 || info.Expires != "off" {
+		t.Fatalf("ChatInfo() = %+v", info)
+	}
+}
+
 func TestUpdateGroupRejectsNonGroup(t *testing.T) {
 	a := &App{}
 	if _, err := a.UpdateGroup(context.Background(), "123@s.whatsapp.net",

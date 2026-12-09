@@ -17,8 +17,9 @@ click-to-open, reactions, edits/deletes, view-once markers, group system
 messages (live and in history), group management, sending quoted replies and
 forwards, mention rendering/highlights, read-only WhatsApp channels, presence
 for focused direct chats, mute/archive sync, disappearing-message expiry,
-local history search, link preview titles, message pinning, and offline
-re-parsing are implemented. Typing uses WeeChat's built-in typing plugin.
+local history search, link preview titles, message pinning, chat info, and
+offline re-parsing are implemented. Typing uses WeeChat's built-in typing
+plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -114,13 +115,14 @@ Logout / unlink:
 | `/cwassup chats` | List known chats |
 | `/cwassup names` | Refresh DM names from contacts |
 | `/cwassup syncstate` | Force a full replay of deleted/muted/archived chat state |
+| `/cwassup info` | Show chat type, flags, disappearing timer and group details |
 | `/cwassup open [<name\|jid\|phone>]` | Open a chat; picker when empty or ambiguous |
 | `/cwassup history [count]` | Load local history into the current chat |
 | `/cwassup more [count]` | Load older local history (up to 1000 messages) |
 | `/cwassup search [-all] <text>` | Search local messages; Enter opens the selected chat |
 | `/cwassup resync [count]` | Re-fetch recent history from the phone; repairs sender names |
 | `/cwassup reparse [-all] [count]` | Re-run the parser over stored raw protobufs |
-| `/cwassup create "<name>" <phone\|jid> [...]` | Create a group with those participants |
+| `/cwassup create ["<name>" <phone\|jid> ...]` | Create a group, or open a guided form when arguments are missing |
 | `/cwassup add <phone\|jid> [...]` | Add members to the current group |
 | `/cwassup remove <phone\|jid> [...]` | Remove members from the current group |
 | `/cwassup promote <phone\|jid> [...]` | Make members group admins |
@@ -216,12 +218,15 @@ a new message arrives or `/cwassup open` is used. `/cwassup archive` and
 ## Group management
 
 `/cwassup create "Name" <phone|jid> ...` creates a group; open the resulting
-buffer to use it. In a group buffer, `/cwassup add`, `remove`, `promote` and
-`demote` take one or more phone numbers or JIDs, and `/cwassup leave -yes`
-leaves the group. Phone numbers may be entered with spaces or a leading `+`.
-`/cwassup members` opens a picker of participants with owner/admin/member
-roles; selecting someone opens a second picker with the allowed actions.
-Changes made from the phone still appear as grey system lines.
+buffer to use it. With no arguments (or only a name) it opens a guided form:
+enter the name, then comma-separated participants, and type `:submit`.
+`:edit N`, `:review`, `:clear` and `:cancel` work at the form prompt. In a group
+buffer, `/cwassup add`, `remove`, `promote` and `demote` take one or more phone
+numbers or JIDs, and `/cwassup leave -yes` leaves the group. Phone numbers may
+be entered with spaces or a leading `+`. `/cwassup members` opens a picker of
+participants with owner/admin/member roles; selecting someone opens a second
+picker with the allowed actions. Changes made from the phone still appear as
+grey system lines.
 
 Deleting a chat on the phone removes its messages, media and WeeChat buffer
 during the next app-state sync. Chats cleared on the phone keep their buffer

@@ -379,6 +379,8 @@ func (a *App) handle(c *wsClient, req request) {
 	case "members":
 		resp.Chat = req.Chat
 		resp.Members, err = a.GroupMembers(ctx, req.Chat)
+	case "info":
+		resp.Info, err = a.ChatInfo(ctx, req.Chat)
 	case "syncstate":
 		err = a.SyncChatState()
 	case "expire":

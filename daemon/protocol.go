@@ -44,6 +44,7 @@ type Response struct {
 	MessagesCount int       `json:"messages_count,omitempty"`
 	Updated       int       `json:"updated,omitempty"`
 	Members       []Member  `json:"members,omitempty"`
+	Info          *ChatInfo `json:"info,omitempty"`
 }
 
 type Member struct {
@@ -51,6 +52,21 @@ type Member struct {
 	Name string `json:"name"`
 	Role string `json:"role"`
 	Me   bool   `json:"me,omitempty"`
+}
+
+type ChatInfo struct {
+	JID      string `json:"jid"`
+	Name     string `json:"name,omitempty"`
+	Kind     string `json:"kind"`
+	Unread   int    `json:"unread,omitempty"`
+	LastTS   int64  `json:"last_ts,omitempty"`
+	Muted    bool   `json:"muted,omitempty"`
+	Archived bool   `json:"archived,omitempty"`
+	Expires  string `json:"expires,omitempty"`
+	Members  int    `json:"members,omitempty"`
+	Admins   int    `json:"admins,omitempty"`
+	Announce bool   `json:"announce,omitempty"`
+	Locked   bool   `json:"locked,omitempty"`
 }
 
 type eventStatus struct {
