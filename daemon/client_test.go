@@ -56,6 +56,12 @@ func TestExtractText(t *testing.T) {
 				},
 			},
 		}, "[poll] Dinner? (Pizza / Sushi)"},
+		{"payment request", &waE2E.Message{
+			RequestPaymentMessage: &waE2E.RequestPaymentMessage{
+				Amount1000:          proto.Uint64(12500),
+				CurrencyCodeIso4217: proto.String("EUR"),
+			},
+		}, "[payment request: 12.50 EUR]"},
 		{"reaction", &waE2E.Message{
 			ReactionMessage: &waE2E.ReactionMessage{Text: proto.String("👍")},
 		}, ""},

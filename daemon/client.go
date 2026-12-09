@@ -875,6 +875,63 @@ func extractText(msg *waE2E.Message) string {
 	if m.GetInvoiceMessage() != nil {
 		return "[invoice]"
 	}
+	if p := m.GetRequestPaymentMessage(); p != nil {
+		label := "[payment request"
+		if amount := formatAmount(int64(p.GetAmount1000()), p.GetCurrencyCodeIso4217()); amount != "" {
+			label += ": " + amount
+		}
+		return label + "]"
+	}
+	if p := m.GetSendPaymentMessage(); p != nil {
+		label := "[payment sent]"
+		if note := extractText(p.GetNoteMessage()); note != "" {
+			label += " " + note
+		}
+		return label
+	}
+	if m.GetDeclinePaymentRequestMessage() != nil {
+		return "[payment declined]"
+	}
+	if m.GetCancelPaymentRequestMessage() != nil {
+		return "[payment cancelled]"
+	}
+	if m.GetPaymentInviteMessage() != nil {
+		return "[payment invite]"
+	}
+	if p := m.GetPaymentReminderMessage(); p != nil {
+		label := "[payment reminder"
+		if p.GetDescription() != "" {
+			label += ": " + p.GetDescription()
+		}
+		if amount := moneyText(p.GetAmount()); amount != "" {
+			label += " " + amount
+		}
+		return label + "]"
+	}
+	if p := m.GetSplitPaymentMessage(); p != nil {
+		label := "[split payment"
+		if p.GetDescription() != "" {
+			label += ": " + p.GetDescription()
+		}
+		if amount := moneyText(p.GetTotalAmount()); amount != "" {
+			label += " " + amount
+		}
+		return label + "]"
+	}
+	if m.GetSplitPaymentUpdateMessage() != nil {
+		return "[split payment update]"
+	}
+	if p := m.GetPaymentDetailsMessage(); p != nil {
+		label := "[payment"
+		if amount := moneyText(p.GetAmount()); amount != "" {
+			label += ": " + amount
+		}
+		who := firstNonEmpty(p.GetPayerName(), p.GetPayeeName())
+		if who != "" {
+			label += " " + who
+		}
+		return label + "]"
+	}
 	if cl := m.GetCallLogMesssage(); cl != nil {
 		kind := "call"
 		if cl.GetIsVideo() {
@@ -1067,6 +1124,21 @@ func formatAmount(amount1000 int64, currency string) string {
 		return fmt.Sprintf("%.2f", float64(amount1000)/1000)
 	}
 	return fmt.Sprintf("%.2f %s", float64(amount1000)/1000, currency)
+}
+
+func moneyText(m *waE2E.Money) string {
+	if m == nil || m.GetValue() == 0 {
+		return ""
+	}
+	divisor := 1.0
+	for range m.GetOffset() {
+		divisor *= 10
+	}
+	amount := float64(m.GetValue()) / divisor
+	if m.GetCurrencyCode() == "" {
+		return fmt.Sprintf("%.2f", amount)
+	}
+	return fmt.Sprintf("%.2f %s", amount, m.GetCurrencyCode())
 }
 
 // fallbackMessageLabel names the first non-wrapper field still set on a
