@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -306,6 +307,9 @@ func (a *App) handle(c *wsClient, req request) {
 			a.ensureGroup(req.Chat)
 		}
 		resp.Messages, err = a.history(req.Chat, req.Limit, req.Before)
+	case "search":
+		resp.Name = req.Text
+		resp.Messages, err = a.Search(req.Text, req.Chat, req.Limit)
 	case "send":
 		resp.Chat = req.Chat
 		err = a.Send(ctx, req.Chat, req.Text)
@@ -529,6 +533,15 @@ func (a *App) Reparse(chat string, limit int) (int, error) {
 		updated++
 	}
 	return updated, nil
+}
+
+// Search finds local messages, optionally limited to one chat.
+func (a *App) Search(query, chat string, limit int) ([]Message, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, fmt.Errorf("empty search query")
+	}
+	return a.store.SearchMessages(query, chat, limit)
 }
 
 func (a *App) history(chat string, limit int, before int64) ([]Message, error) {

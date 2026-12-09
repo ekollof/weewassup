@@ -16,6 +16,7 @@
 #include <weechat/weechat-plugin.h>
 
 #include "weewassup.h"
+#include "wassup_picker.h"
 #include "wassup_preview.h"
 
 WEECHAT_PLUGIN_NAME("weewassup")
@@ -87,6 +88,19 @@ wassup_jbool(struct json_object *obj, const char *key)
     if (!json_object_object_get_ex(obj, key, &value))
         return 0;
     return json_object_get_boolean(value) ? 1 : 0;
+}
+
+static void
+wassup_sanitize_text(char *s)
+{
+    if (!s)
+        return;
+    for (; *s; s++)
+    {
+        if ((unsigned char)*s < 32 || (unsigned char)*s == 127)
+            *s = ' ';
+    }
+    wassup_utf8_fix(s);
 }
 
 static void
@@ -559,6 +573,14 @@ wassup_handle_history(struct json_object *obj, const char *fallback_jid)
 }
 
 static void
+wassup_search_select_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    (void)data;
+    if (entry && entry->value[0])
+        wassup_cmd_open(entry->value);
+}
+
+static void
 wassup_handle_response(struct json_object *obj)
 {
     const char *cmd = wassup_jstr(obj, "cmd");
@@ -671,6 +693,85 @@ wassup_handle_response(struct json_object *obj)
     else if (strcmp(cmd, "history") == 0)
     {
         wassup_handle_history(obj, wassup_jstr(obj, "chat"));
+    }
+    else if (strcmp(cmd, "search") == 0)
+    {
+        struct json_object *messages = NULL;
+
+        if (json_object_object_get_ex(obj, "messages", &messages) &&
+            json_object_is_type(messages, json_type_array))
+        {
+            size_t i, size = json_object_array_length(messages);
+
+            if (size == 0)
+            {
+                wassup_printf("%sno matches", weechat_prefix("network"));
+            }
+            else
+            {
+                struct wassup_picker_entry *entries =
+                    calloc(size, sizeof(*entries));
+                char title[256];
+                size_t count = 0;
+
+                if (!entries)
+                {
+                    wassup_error("out of memory building search picker");
+                    return;
+                }
+                for (i = 0; i < size && count < 200; i++)
+                {
+                    struct json_object *m =
+                        json_object_array_get_idx(messages, i);
+                    const char *jid = wassup_jstr(m, "chat");
+                    const char *chat_name = wassup_jstr(m, "chat_name");
+                    const char *sender_name = wassup_jstr(m, "sender_name");
+                    const char *text = wassup_jstr(m, "text");
+                    long long ts = wassup_jll(m, "ts", 0);
+                    int from_me = wassup_jbool(m, "from_me");
+                    char when[32] = "";
+                    char display[128];
+                    char sender[128];
+                    struct wassup_picker_entry *entry = &entries[count];
+
+                    if (!jid || !jid[0])
+                        continue;
+                    if (ts > 0)
+                    {
+                        time_t t = (time_t)ts;
+                        struct tm tm;
+
+                        localtime_r(&t, &tm);
+                        strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
+                    }
+                    snprintf(display, sizeof(display), "%s",
+                             (chat_name && chat_name[0])
+                                 ? chat_name : jid);
+                    snprintf(sender, sizeof(sender), "%s",
+                             from_me ? "me"
+                                     : ((sender_name && sender_name[0])
+                                            ? sender_name : "unknown"));
+                    snprintf(entry->label, sizeof(entry->label), "%s: %s",
+                             sender, text ? text : "");
+                    snprintf(entry->sublabel, sizeof(entry->sublabel),
+                             "%s  %s", display, when);
+                    snprintf(entry->value, sizeof(entry->value), "%s", jid);
+                    entry->selectable = 1;
+                    wassup_sanitize_text(entry->label);
+                    wassup_sanitize_text(entry->sublabel);
+                    wassup_utf8_trim(entry->label);
+                    wassup_utf8_trim(entry->sublabel);
+                    count++;
+                }
+                snprintf(title, sizeof(title), "Search: %s",
+                         wassup_jstr(obj, "name") ? wassup_jstr(obj, "name")
+                                                  : "");
+                if (!wassup_picker_open("search", title, entries, count,
+                                        &wassup_search_select_cb, NULL, NULL))
+                    wassup_error("could not open the search picker");
+                free(entries);
+            }
+        }
     }
     else if (strcmp(cmd, "resync") == 0)
     {
@@ -1370,6 +1471,7 @@ wassup_cmd_help(void)
     wassup_printf("  open <name|jid>      Open a known chat, or start a DM by phone/JID");
     wassup_printf("  history [count]      Load local history into the current chat");
     wassup_printf("  more [count]         Load older local history into the current chat");
+    wassup_printf("  search [-all] <text> Search local history (current chat or all)");
     wassup_printf("  resync [count]       Re-fetch recent history from the phone");
     wassup_printf("  reparse [count]      Re-parse stored raw messages locally");
     wassup_printf("  create \"<name>\" <phone|jid> [more...]");
@@ -1597,6 +1699,33 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_error("usage: /cwassup open <name|jid|phone>");
         else
             wassup_cmd_open(argv_eol[2]);
+    }
+    else if (weechat_strcasecmp(cmd, "search") == 0)
+    {
+        int all = (argc >= 3 &&
+                   weechat_strcasecmp(argv[2], "-all") == 0);
+        int start = all ? 3 : 2;
+
+        if (argc <= start)
+        {
+            wassup_error("usage: /cwassup search [-all] <text>");
+        }
+        else
+        {
+            chat = all ? NULL : wassup_command_chat(buffer);
+            request = wassup_request_new(wassup_account, "search");
+            if (request)
+            {
+                json_object_object_add(request, "text",
+                                       json_object_new_string(argv_eol[start]));
+                if (chat)
+                    json_object_object_add(request, "chat",
+                                           json_object_new_string(chat->jid));
+                json_object_object_add(request, "limit",
+                                       json_object_new_int(50));
+                wassup_request_send(wassup_account, request);
+            }
+        }
     }
     else if (weechat_strcasecmp(cmd, "history") == 0)
     {
@@ -2253,6 +2382,21 @@ wassup_typing_self_cb(const void *pointer, void *data, const char *signal,
     return WEECHAT_RC_OK;
 }
 
+/* Picker key bindings dispatch through this command. */
+static int
+wassup_picker_nav_cb(const void *pointer, void *data,
+                     struct t_gui_buffer *buffer, int argc, char **argv,
+                     char **argv_eol)
+{
+    (void)pointer;
+    (void)data;
+    (void)buffer;
+    (void)argv_eol;
+    if (argc >= 2)
+        wassup_picker_nav(argv[1]);
+    return WEECHAT_RC_OK_EAT;
+}
+
 int
 weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
 {
@@ -2304,10 +2448,21 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
     (void)history_count;
 
     weechat_hook_command(
+        "cwassup-picker-nav",
+        "Navigate the weewassup picker",
+        "up|down|enter|quit",
+        "up:    Move selection up\n"
+        "down:  Move selection down\n"
+        "enter: Select the current entry\n"
+        "quit:  Close the picker",
+        "up|down|enter|quit",
+        &wassup_picker_nav_cb, NULL, NULL);
+
+    weechat_hook_command(
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|more [count]|resync|reparse|create|add|remove|promote|demote|leave|expire|mute|unmute|archive|unarchive|forget|"
+        "history|more [count]|search [-all] <text>|resync|reparse|create|add|remove|promote|demote|leave|expire|mute|unmute|archive|unarchive|forget|"
         "send|reply <text>|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
@@ -2320,6 +2475,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "open:         Open a chat, or start a DM with a phone number/JID\n"
         "history:      Load local history into the current chat\n"
         "more:         Load older local history into the current chat\n"
+        "search:       Search local messages, in the current chat or with -all\n"
         "resync:       Re-fetch recent history from the phone\n"
         "reparse:      Re-parse stored raw messages locally\n"
         "create:       Create a group: create \"name\" <phone|jid> ...\n"
@@ -2347,7 +2503,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|more|resync|reparse|create|add|remove|promote|demote|leave|expire|mute|unmute|archive|unarchive|forget|"
+        "history|more|search|resync|reparse|create|add|remove|promote|demote|leave|expire|mute|unmute|archive|unarchive|forget|"
         "send|reply|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 
@@ -2361,6 +2517,7 @@ weechat_plugin_end(struct t_weechat_plugin *plugin)
     (void)plugin;
 
     wassup_unloading = 1;
+    wassup_picker_shutdown();
     weechat_key_unbind("mouse", "@chat(weewassup.*):button1");
     if (wassup_message_timer)
     {

@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -560,6 +561,49 @@ DELETE FROM messages WHERE expires_at > 0 AND expires_at <= ?`, now); err != nil
 		return nil, nil, err
 	}
 	return chats, paths, nil
+}
+
+// SearchMessages finds messages containing query, optionally restricted to a
+// chat, newest first. Expired disappearing messages are excluded.
+func (s *Store) SearchMessages(query, chat string, limit int) ([]Message, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	query = strings.ReplaceAll(query, `\`, `\\`)
+	query = strings.ReplaceAll(query, `%`, `\%`)
+	query = strings.ReplaceAll(query, `_`, `\_`)
+	sql := `
+SELECT m.chat, COALESCE(c.name, ''), m.id, m.sender, m.sender_name,
+       m.ts, m.text, m.from_me, m.is_group
+FROM messages m LEFT JOIN chats c ON c.jid = m.chat
+WHERE m.text LIKE ? ESCAPE '\'
+  AND (m.expires_at = 0 OR
+       m.expires_at > CAST(strftime('%s','now') AS INTEGER))`
+	args := []any{"%" + query + "%"}
+	if chat != "" {
+		sql += ` AND m.chat = ?`
+		args = append(args, chat)
+	}
+	sql += ` ORDER BY m.ts DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		var fromMe, isGroup int
+		if err := rows.Scan(&m.Chat, &m.ChatName, &m.ID, &m.Sender,
+			&m.SenderName, &m.TS, &m.Text, &fromMe, &isGroup); err != nil {
+			return nil, err
+		}
+		m.FromMe = fromMe != 0
+		m.IsGroup = isGroup != 0
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) SetChatName(jid, name string) error {
