@@ -49,6 +49,7 @@ type Chat struct {
 	// ExpiresIn is the disappearing-message timer in seconds; 0 means off.
 	ExpiresIn int64 `json:"-"`
 	Muted     bool  `json:"muted,omitempty"`
+	Archived  bool  `json:"archived,omitempty"`
 }
 
 // Store keeps local message history. WhatsApp does not provide an API to
@@ -134,6 +135,9 @@ CREATE TABLE IF NOT EXISTS reactions (
 		return err
 	}
 	if err := s.ensureColumn("chats", "muted_until", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("chats", "archived", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 	return nil
@@ -322,7 +326,7 @@ func (s *Store) ListChats(limit int) ([]Chat, error) {
 		limit = 500
 	}
 	rows, err := s.db.Query(`
-SELECT jid, name, kind, unread, last_ts, `+chatMutedSQL+`,
+SELECT jid, name, kind, unread, last_ts, `+chatMutedSQL+`, archived,
        kind = 'group' AND EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender = chats.jid)
    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
@@ -336,13 +340,14 @@ ORDER BY last_ts DESC LIMIT ?`, limit)
 	var out []Chat
 	for rows.Next() {
 		var c Chat
-		var needs, muted int
+		var needs, muted, archived int
 		if err := rows.Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS,
-			&muted, &needs); err != nil {
+			&muted, &archived, &needs); err != nil {
 			return nil, err
 		}
 		c.NeedsSync = needs != 0
 		c.Muted = muted != 0
+		c.Archived = archived != 0
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -352,13 +357,13 @@ func (s *Store) Chat(jid string) (Chat, error) {
 	var c Chat
 	var needs int
 	err := s.db.QueryRow(`
-SELECT jid, name, kind, unread, last_ts, expires_in, `+chatMutedSQL+`,
+SELECT jid, name, kind, unread, last_ts, expires_in, `+chatMutedSQL+`, archived,
        kind = 'group' AND EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender = chats.jid)
    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender <> chats.jid)
 FROM chats WHERE jid = ?`, jid).
-		Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS, &c.ExpiresIn, &c.Muted, &needs)
+		Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS, &c.ExpiresIn, &c.Muted, &c.Archived, &needs)
 	c.NeedsSync = needs != 0
 	if err == sql.ErrNoRows {
 		return c, nil
@@ -447,6 +452,18 @@ func (s *Store) SetChatMuted(jid string, until int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`UPDATE chats SET muted_until = ? WHERE jid = ?`, until, jid)
+	return err
+}
+
+// SetChatArchived stores whether a chat is archived.
+func (s *Store) SetChatArchived(jid string, archived bool) error {
+	if jid == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE chats SET archived = ? WHERE jid = ?`,
+		boolInt(archived), jid)
 	return err
 }
 

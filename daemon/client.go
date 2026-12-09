@@ -494,6 +494,8 @@ func (a *App) handleEvent(raw any) {
 		a.handleChatState(evt)
 	case *events.Mute:
 		a.applyMute(evt)
+	case *events.Archive:
+		a.applyArchive(evt)
 	case *events.NewsletterLiveUpdate:
 		go a.handleNewsletterUpdate(evt)
 	case *events.UndecryptableMessage:

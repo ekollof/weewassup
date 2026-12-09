@@ -64,6 +64,33 @@ func TestSetMuted(t *testing.T) {
 	}
 }
 
+func TestSetArchived(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if err := s.UpsertChat(Chat{JID: "123@s.whatsapp.net", Name: "Chat", Kind: "dm"}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{mock: true, store: s, hub: newHub()}
+	ctx := context.Background()
+	if err := a.SetArchived(ctx, "123@s.whatsapp.net", true); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := s.Chat("123@s.whatsapp.net")
+	if err != nil || !chat.Archived {
+		t.Fatalf("chat not archived: %+v, %v", chat, err)
+	}
+	if err := a.SetArchived(ctx, "123@s.whatsapp.net", false); err != nil {
+		t.Fatal(err)
+	}
+	chat, err = s.Chat("123@s.whatsapp.net")
+	if err != nil || chat.Archived {
+		t.Fatalf("chat still archived: %+v, %v", chat, err)
+	}
+}
+
 func TestExpiredMutes(t *testing.T) {
 	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
 	if err != nil {

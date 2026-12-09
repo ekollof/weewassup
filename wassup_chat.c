@@ -1237,7 +1237,7 @@ wassup_chat_apply_visibility(struct t_wassup_chat *chat)
 
     if (!chat || !chat->buffer)
         return;
-    hidden = wassup_chat_is_stale(chat);
+    hidden = wassup_chat_is_stale(chat) || chat->archived;
     /* Never hide the buffer the user is looking at. */
     if (weechat_current_buffer() == chat->buffer)
         hidden = 0;
@@ -1296,9 +1296,16 @@ wassup_buffer_switch_cb(const void *pointer, void *data,
     (void)type_data;
 
     chat = wassup_chat_from_buffer(buffer);
-    if (!chat)
-        return WEECHAT_RC_OK;
     if (wassup_unloading)
+        return WEECHAT_RC_OK;
+    if (wassup_account)
+    {
+        struct t_wassup_chat *item;
+
+        for (item = wassup_account->chats; item; item = item->next_chat)
+            wassup_chat_apply_visibility(item);
+    }
+    if (!chat)
         return WEECHAT_RC_OK;
 
     if (chat->unread > 0)

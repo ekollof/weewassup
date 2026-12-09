@@ -353,6 +353,9 @@ func (a *App) handle(c *wsClient, req request) {
 	case "unmute":
 		resp.Chat = req.Chat
 		resp.Name, err = a.SetMuted(ctx, req.Chat, false, "")
+	case "archive", "unarchive":
+		resp.Chat = req.Chat
+		err = a.SetArchived(ctx, req.Chat, req.Cmd == "archive")
 	case "forget":
 		resp.Chat = req.Chat
 		err = a.ForgetChat(ctx, req.Chat)

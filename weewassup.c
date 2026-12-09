@@ -338,6 +338,7 @@ wassup_print_chat_list(struct json_object *chats)
         const char *kind = wassup_jstr(c, "kind");
         int unread = (int)wassup_jll(c, "unread", 0);
         int muted = wassup_jbool(c, "muted");
+        int archived = wassup_jbool(c, "archived");
         char name_buf[256];
         char jid_buf[256];
         const char *kind_text;
@@ -355,7 +356,7 @@ wassup_print_chat_list(struct json_object *chats)
         else if (kind && strcmp(kind, "channel") == 0)
             kind_text = "chan ";
 
-        wassup_printf("  %s%-28s%s %s%s%s%s%s",
+        wassup_printf("  %s%-28s%s %s%s%s%s%s%s",
                       weechat_color("white"),
                       name_buf,
                       weechat_color("reset"),
@@ -363,6 +364,7 @@ wassup_print_chat_list(struct json_object *chats)
                       unread > 0 ? "  " : "",
                       unread > 0 ? "[unread]" : "",
                       muted ? "  [muted]" : "",
+                      archived ? "  [archived]" : "",
                       "");
         if (jid_buf[0] && name_buf[0] && strcmp(name_buf, jid_buf) != 0)
             wassup_printf("      %s%s%s", weechat_color("darkgray"), jid_buf,
@@ -501,6 +503,7 @@ wassup_handle_chat(struct json_object *obj)
     long long last_ts = wassup_jll(obj, "last_ts", 0);
     int needs_sync = wassup_jbool(obj, "needs_sync");
     int muted = wassup_jbool(obj, "muted");
+    int archived = wassup_jbool(obj, "archived");
     struct t_wassup_chat *chat;
     int create;
 
@@ -513,6 +516,7 @@ wassup_handle_chat(struct json_object *obj)
     if (!chat)
         return;
     chat->muted = muted;
+    chat->archived = archived;
     /* A focused chat is read, even if a chat event races the receipt. */
     if (chat->buffer && weechat_current_buffer() == chat->buffer)
         unread = 0;
@@ -765,6 +769,18 @@ wassup_handle_response(struct json_object *obj)
                           display, (name && name[0]) ? name : "8h");
         else
             wassup_printf("%sunmuted %s", weechat_prefix("network"), display);
+    }
+    else if (strcmp(cmd, "archive") == 0 || strcmp(cmd, "unarchive") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+        struct t_wassup_chat *chat = wassup_chat_search(wassup_account, jid);
+        const char *display = chat
+            ? ((chat->name && chat->name[0]) ? chat->name : chat->jid)
+            : (jid ? jid : "chat");
+
+        wassup_printf("%s%s %s", weechat_prefix("network"),
+                      strcmp(cmd, "archive") == 0 ? "archived" : "unarchived",
+                      display);
     }
     else if (strcmp(cmd, "expire") == 0)
     {
@@ -1370,6 +1386,8 @@ wassup_cmd_help(void)
     wassup_printf("  expire <timer>       Set disappearing messages (off|24h|7d|90d)");
     wassup_printf("  mute [8h|1d|1w|forever]  Mute the current chat");
     wassup_printf("  unmute               Unmute the current chat");
+    wassup_printf("  archive              Archive the current chat");
+    wassup_printf("  unarchive            Unarchive the current chat");
     wassup_printf("  forget -yes          Remove local history (phone unchanged)");
     wassup_printf("  send <text>          Send text to the current chat");
     wassup_printf("  reply <text>         Reply to the latest incoming message");
@@ -1775,6 +1793,28 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 if (mute && argc >= 3)
                     json_object_object_add(request, "text",
                                            json_object_new_string(argv[2]));
+                wassup_request_send(wassup_account, request);
+            }
+        }
+    }
+    else if (weechat_strcasecmp(cmd, "archive") == 0 ||
+             weechat_strcasecmp(cmd, "unarchive") == 0)
+    {
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+        }
+        else
+        {
+            request = wassup_request_new(
+                wassup_account,
+                weechat_strcasecmp(cmd, "archive") == 0 ? "archive"
+                                                        : "unarchive");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
                 wassup_request_send(wassup_account, request);
             }
         }
@@ -2267,7 +2307,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|more [count]|resync|reparse|create|add|remove|promote|demote|leave|expire|mute|unmute|forget|"
+        "history|more [count]|resync|reparse|create|add|remove|promote|demote|leave|expire|mute|unmute|archive|unarchive|forget|"
         "send|reply <text>|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
@@ -2291,6 +2331,8 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "expire:       Set disappearing messages (off, 24h, 7d, 90d)\n"
         "mute:         Mute the chat for 8h, 1d, 1w or forever\n"
         "unmute:       Unmute the chat\n"
+        "archive:      Archive the current chat\n"
+        "unarchive:    Unarchive the current chat\n"
         "forget -yes:  Remove this chat and its media from local history only\n"
         "send:         Send text to the current chat\n"
         "reply:        Reply to the latest incoming message\n"
@@ -2305,7 +2347,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|more|resync|reparse|create|add|remove|promote|demote|leave|expire|mute|unmute|forget|"
+        "history|more|resync|reparse|create|add|remove|promote|demote|leave|expire|mute|unmute|archive|unarchive|forget|"
         "send|reply|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 

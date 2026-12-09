@@ -48,6 +48,7 @@ struct t_wassup_chat
     long long last_ts;
     int unread;
     int muted;
+    int archived;
     int history_loaded;
     int history_pending;
     int history_limit;
