@@ -15,7 +15,8 @@ receipts, contact/group names, initial history sync, local history, image /
 video / audio / document download, file upload, `/icat` previews with
 click-to-open, reactions, edits/deletes, view-once markers, group system
 messages (live and in history), mention rendering/highlights, and offline
-re-parsing are implemented. Typing and presence are not yet.
+re-parsing are implemented. Typing uses WeeChat's built-in typing plugin;
+presence is not yet.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -151,6 +152,13 @@ message prefixes are rewritten in place when a mapping is found, so existing
 buffers do not need a history reload. Business accounts use the verified name
 from `GetUserInfo` / `WebMessageInfo.VerifiedBizName` when the contact store
 has no name.
+
+Typing notifications go through WeeChat's typing plugin. Incoming composing
+and paused states appear in the `typing` bar item, and your own typing in a
+WhatsApp buffer is relayed back to WhatsApp. Both directions follow the typing
+plugin options: set `typing.look.enabled_nicks on` to see others typing and
+`typing.look.enabled_self on` to send your state. The typing plugin owns the
+expiry timers, so stale states disappear on their own.
 
 ## Configuration (`weewassup.conf`)
 

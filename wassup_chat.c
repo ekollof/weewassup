@@ -376,6 +376,33 @@ wassup_chat_set_title(struct t_wassup_chat *chat)
 }
 
 void
+wassup_chat_set_typing(struct t_wassup_chat *chat, const char *nick,
+                       const char *state)
+{
+    char clean[128];
+    char signal_data[192];
+
+    if (!chat || !chat->buffer || !state)
+        return;
+    snprintf(clean, sizeof(clean), "%s", (nick && nick[0]) ? nick : "unknown");
+    wassup_sanitize_nick(clean);
+    wassup_utf8_trim(clean);
+    /* The typing plugin parses the buffer pointer as hex without "0x". */
+    snprintf(signal_data, sizeof(signal_data), "%lx;%s;%s",
+             (unsigned long)(void *)chat->buffer, state, clean);
+    weechat_hook_signal_send("typing_set_nick", WEECHAT_HOOK_SIGNAL_STRING,
+                             signal_data);
+}
+
+void
+wassup_chat_reset_typing(struct t_wassup_chat *chat)
+{
+    if (chat && chat->buffer)
+        weechat_hook_signal_send("typing_reset_buffer",
+                                 WEECHAT_HOOK_SIGNAL_POINTER, chat->buffer);
+}
+
+void
 wassup_chat_update(struct t_wassup_account *account, const char *jid,
                    const char *name, const char *kind, int unread,
                    long long last_ts)
@@ -1063,6 +1090,7 @@ wassup_chat_close_cb(const void *pointer, void *data,
     {
         if (chat->history_messages)
             chat->history_loaded = 0;
+        wassup_chat_reset_typing(chat);
         wassup_chat_stop_history(chat);
         chat->buffer = NULL;
     }
@@ -1172,6 +1200,7 @@ wassup_buffers_close_all(struct t_wassup_account *account)
     {
         if (chat->buffer)
         {
+            wassup_chat_reset_typing(chat);
             weechat_buffer_close(chat->buffer);
             chat->buffer = NULL;
         }

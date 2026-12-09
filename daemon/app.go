@@ -308,6 +308,8 @@ func (a *App) handle(c *wsClient, req request) {
 		err = a.Upload(ctx, req.Chat, req.Path, req.Caption)
 	case "read":
 		err = a.Read(ctx, req.Chat, req.MessageID, req.Sender, req.TS)
+	case "typing":
+		err = a.SendTyping(ctx, req.Chat, req.State)
 	case "version":
 		resp.Version = version
 	case "names":

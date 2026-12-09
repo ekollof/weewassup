@@ -388,6 +388,9 @@ wassup_handle_message(struct json_object *obj)
         wassup_chat_print_media(chat, media_path, media_mime, media_name,
                                 media_size);
 
+    if (!from_me && !(sender_name && strcmp(sender_name, "system") == 0))
+        wassup_chat_set_typing(chat, sender_name, "off");
+
     if (is_group)
     {
         if (name && name[0])
@@ -840,6 +843,22 @@ wassup_handle_event(struct json_object *obj, const char *event)
                 wassup_printf("%smessage %s in %s", weechat_prefix("network"),
                               strcmp(kind, "delete") == 0 ? "deleted" : "edited",
                               (chat->name && chat->name[0]) ? chat->name : chat->jid);
+        }
+    }
+    else if (strcmp(event, "typing") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+        const char *state = wassup_jstr(obj, "state");
+        const char *name = wassup_jstr(obj, "name");
+        struct t_wassup_chat *chat = wassup_chat_search(wassup_account, jid);
+
+        if (chat && state)
+        {
+            if (strcmp(state, "composing") == 0)
+                state = "typing";
+            else if (strcmp(state, "paused") != 0)
+                state = "off";
+            wassup_chat_set_typing(chat, name, state);
         }
     }
     else if (strcmp(event, "error") == 0)
@@ -1706,6 +1725,36 @@ wassup_config_free(void)
     }
 }
 
+/* Relay WeeChat's typing plugin state to WhatsApp. The typing plugin only
+ * emits these signals when typing.look.enabled_self is on. */
+static int
+wassup_typing_self_cb(const void *pointer, void *data, const char *signal,
+                      const char *type_data, void *signal_data)
+{
+    struct t_gui_buffer *buffer = (struct t_gui_buffer *)signal_data;
+    struct t_wassup_chat *chat;
+    struct json_object *request;
+    const char *state = "paused";
+
+    (void)pointer;
+    (void)data;
+    (void)type_data;
+    if (wassup_unloading || !wassup_account || !buffer || !signal)
+        return WEECHAT_RC_OK;
+    chat = wassup_chat_from_buffer(buffer);
+    if (!chat)
+        return WEECHAT_RC_OK;
+    if (strcmp(signal, "typing_self_typing") == 0)
+        state = "composing";
+    request = wassup_request_new(wassup_account, "typing");
+    if (!request)
+        return WEECHAT_RC_OK;
+    json_object_object_add(request, "chat", json_object_new_string(chat->jid));
+    json_object_object_add(request, "state", json_object_new_string(state));
+    wassup_request_send(wassup_account, request);
+    return WEECHAT_RC_OK;
+}
+
 int
 weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
 {
@@ -1729,6 +1778,10 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
 
     wassup_server_buffer_create(wassup_account);
     wassup_chat_hook_switch();
+    weechat_hook_signal("typing_self_typing", &wassup_typing_self_cb, NULL, NULL);
+    weechat_hook_signal("typing_self_paused", &wassup_typing_self_cb, NULL, NULL);
+    weechat_hook_signal("typing_self_cleared", &wassup_typing_self_cb, NULL, NULL);
+    weechat_hook_signal("typing_self_sent", &wassup_typing_self_cb, NULL, NULL);
     wassup_preview_init();
 
     weechat_hook_hsignal("weewassup_open_file", &wassup_open_file_cb,

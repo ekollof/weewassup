@@ -286,6 +286,36 @@ func (a *App) Send(ctx context.Context, chat, text string) error {
 	return nil
 }
 
+// SendTyping relays a composing/paused state to WhatsApp. Failures are
+// non-fatal: typing is cosmetic and should never surface as a send error.
+func (a *App) SendTyping(ctx context.Context, chat, state string) error {
+	if chat == "" {
+		return nil
+	}
+	jid, err := parseJID(chat)
+	if err != nil || !supportedChat(jid) {
+		return nil
+	}
+	if a.mock || a.cli == nil || !a.cli.IsLoggedIn() {
+		return nil
+	}
+	var presence types.ChatPresence
+	switch state {
+	case "composing":
+		presence = types.ChatPresenceComposing
+	case "paused":
+		presence = types.ChatPresencePaused
+	default:
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := a.cli.SendChatPresence(ctx, jid, presence, types.ChatPresenceMediaText); err != nil {
+		log.Printf("typing %s: %v", chat, err)
+	}
+	return nil
+}
+
 func (a *App) Read(ctx context.Context, chat, msgID, sender string, ts int64) error {
 	if chat == "" || msgID == "" || ts == 0 {
 		return nil
@@ -340,6 +370,8 @@ func (a *App) handleEvent(raw any) {
 		a.ingestHistory(evt)
 	case *events.Message:
 		a.onMessage(evt)
+	case *events.ChatPresence:
+		a.onChatPresence(evt)
 	case *events.UndecryptableMessage:
 		if !evt.IsUnavailable {
 			log.Printf("undecryptable message in %s from %s", evt.Info.Chat, evt.Info.Sender)
@@ -403,6 +435,30 @@ func (a *App) stubParams(params []string) []string {
 		}
 	}
 	return out
+}
+
+// onChatPresence forwards typing and recording state to the plugin, which
+// feeds WeeChat's built-in typing plugin.
+func (a *App) onChatPresence(evt *events.ChatPresence) {
+	if evt.IsFromMe || !supportedChat(evt.Chat) {
+		return
+	}
+	name := ""
+	if !evt.Sender.IsEmpty() {
+		name = a.displayName(evt.Sender, "")
+	}
+	media := ""
+	if evt.Media == types.ChatPresenceMediaAudio {
+		media = "audio"
+	}
+	a.hub.broadcast(eventTyping{
+		Event:  "typing",
+		Chat:   evt.Chat.String(),
+		Sender: evt.Sender.String(),
+		Name:   name,
+		State:  string(evt.State),
+		Media:  media,
+	})
 }
 
 // addSystemMessage stores and broadcasts a synthetic group event line.

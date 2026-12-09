@@ -20,6 +20,7 @@ type request struct {
 	Caption   string `json:"caption,omitempty"`
 	MessageID string `json:"message_id,omitempty"`
 	Sender    string `json:"sender,omitempty"`
+	State     string `json:"state,omitempty"`
 	TS        int64  `json:"ts,omitempty"`
 	Limit     int    `json:"limit,omitempty"`
 	Before    int64  `json:"before,omitempty"`
@@ -85,6 +86,15 @@ type eventMessageChanged struct {
 	Chat  string `json:"chat"`
 	ID    string `json:"id"`
 	Kind  string `json:"kind"`
+}
+
+type eventTyping struct {
+	Event  string `json:"event"`
+	Chat   string `json:"chat"`
+	Sender string `json:"sender,omitempty"`
+	Name   string `json:"name,omitempty"`
+	State  string `json:"state"`
+	Media  string `json:"media,omitempty"`
 }
 
 type eventSync struct {
