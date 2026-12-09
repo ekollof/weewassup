@@ -176,8 +176,7 @@ wassup_emoji_load(void)
 
 char *
 wassup_emoji_replace(const char *text)
-{
-    const char *src;
+{    const char *src;
     char *result;
     char *dst;
 
@@ -234,4 +233,29 @@ wassup_emoji_replace(const char *text)
     }
     *dst = '\0';
     return result;
+}
+
+void
+wassup_emoji_completion(struct t_gui_completion *completion)
+{
+    struct wassup_emoji_entry *entry;
+    int i;
+
+    if (!completion)
+        return;
+    for (i = 0; i < WASSUP_EMOJI_BUCKETS; i++)
+    {
+        for (entry = wassup_emoji_buckets[i]; entry; entry = entry->next)
+        {
+            size_t len = strlen(entry->name) + 3;
+            char *shortcode = malloc(len);
+
+            if (!shortcode)
+                continue;
+            snprintf(shortcode, len, ":%s:", entry->name);
+            weechat_completion_list_add(completion, shortcode, 0,
+                                        WEECHAT_LIST_POS_SORT);
+            free(shortcode);
+        }
+    }
 }

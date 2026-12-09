@@ -4177,6 +4177,20 @@ wassup_chats_complete_cb(const void *pointer, void *data,
     return WEECHAT_RC_OK;
 }
 
+static int
+wassup_emojis_complete_cb(const void *pointer, void *data,
+                          const char *completion_item,
+                          struct t_gui_buffer *buffer,
+                          struct t_gui_completion *completion)
+{
+    (void)pointer;
+    (void)data;
+    (void)completion_item;
+    (void)buffer;
+    wassup_emoji_completion(completion);
+    return WEECHAT_RC_OK;
+}
+
 struct t_wassup_command_completion
 {
     const char *name;
@@ -4229,7 +4243,7 @@ static const struct t_wassup_command_completion wassup_command_completions[] = {
     {"info", NULL},
     {"export", NULL},
     {"delete", NULL},
-    {"react", NULL},
+    {"react", "%(wassup_emojis)"},
     {"unreact", NULL},
     {"upload", "%(filename)"},
     {"read", NULL},
@@ -4342,6 +4356,8 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
 
     weechat_hook_completion("wassup_chats", "WhatsApp chat names and JIDs",
                             &wassup_chats_complete_cb, NULL, NULL);
+    weechat_hook_completion("wassup_emojis", "weemoji shortcodes",
+                            &wassup_emojis_complete_cb, NULL, NULL);
 
     weechat_hook_command(
         "cwassup-picker-nav",
