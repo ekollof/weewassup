@@ -17,8 +17,8 @@ click-to-open, reactions, edits/deletes, view-once markers, group system
 messages (live and in history), group management, sending quoted replies and
 forwards, mention rendering/highlights, read-only WhatsApp channels, presence
 for focused direct chats, mute/archive sync, disappearing-message expiry,
-local history search, and offline re-parsing are implemented. Typing uses
-WeeChat's built-in typing plugin.
+local history search, link preview titles, and offline re-parsing are
+implemented. Typing uses WeeChat's built-in typing plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -298,6 +298,10 @@ excluded from the picker. Forwarded messages display `[forwarded]` locally.
 `/cwassup delete` opens a picker of your last 20 sent messages. Selecting one
 asks for confirmation, then revokes it for everyone through WhatsApp. Deleted
 and expired messages are excluded from the picker.
+
+Messages carrying a link preview append a short `[link: title]` (or the
+description when no title exists) after the message text. Titles are collapsed
+to one line and truncated at 120 characters.
 
 On every connect the daemon refreshes contacts and newsletter metadata, group
 names and disappearing-message timers, and fetches missed mute/archive/delete

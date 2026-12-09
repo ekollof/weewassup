@@ -27,6 +27,23 @@ func TestExtractText(t *testing.T) {
 		{"extended", &waE2E.Message{
 			ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("rich")},
 		}, "rich"},
+		{"link preview", &waE2E.Message{
+			ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:  proto.String("https://example.com"),
+				Title: proto.String("Example"),
+			},
+		}, "https://example.com [link: Example]"},
+		{"link title only", &waE2E.Message{
+			ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Title: proto.String("Example"),
+			},
+		}, "[link: Example]"},
+		{"link long title", &waE2E.Message{
+			ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text:  proto.String("https://example.com"),
+				Title: proto.String(strings.Repeat("x", 130)),
+			},
+		}, "https://example.com [link: " + strings.Repeat("x", 120) + "…]"},
 		{"image", &waE2E.Message{
 			ImageMessage: &waE2E.ImageMessage{Caption: proto.String("look")},
 		}, "[image] look"},

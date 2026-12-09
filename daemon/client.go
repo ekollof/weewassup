@@ -1647,6 +1647,21 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+func linkPreviewText(e *waE2E.ExtendedTextMessage) string {
+	text := e.GetText()
+	title := oneLine(firstNonEmpty(e.GetTitle(), e.GetDescription()))
+	if title == "" || strings.Contains(text, title) {
+		return text
+	}
+	if runes := []rune(title); len(runes) > 120 {
+		title = string(runes[:120]) + "…"
+	}
+	if text == "" {
+		return "[link: " + title + "]"
+	}
+	return text + " [link: " + title + "]"
+}
+
 func extractText(msg *waE2E.Message) string {
 	m := unwrapContent(msg)
 	if m == nil {
@@ -1660,8 +1675,8 @@ func extractText(msg *waE2E.Message) string {
 		return t
 	}
 	if e := m.GetExtendedTextMessage(); e != nil {
-		if e.GetText() != "" {
-			return e.GetText()
+		if text := linkPreviewText(e); text != "" {
+			return text
 		}
 	}
 	if m.GetMessageHistoryNotice() != nil {
