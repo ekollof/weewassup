@@ -1925,7 +1925,7 @@ wassup_cmd_help(void)
     wassup_printf("  chats                List known chats");
     wassup_printf("  names                Refresh DM names from contacts");
     wassup_printf("  syncstate            Re-sync deleted/muted/archived chat state");
-    wassup_printf("  open <name|jid>      Open a known chat, or start a DM by phone/JID");
+    wassup_printf("  open [name|jid|phone] Open a chat (picker when ambiguous or empty)");
     wassup_printf("  history [count]      Load local history into the current chat");
     wassup_printf("  more [count]         Load older local history into the current chat");
     wassup_printf("  search [-all] <text> Search local history (current chat or all)");
@@ -2053,6 +2053,111 @@ wassup_request_participants(struct json_object *request, int argc, char **argv,
     json_object_object_add(request, "participants", list);
 }
 
+static void
+wassup_open_select_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    (void)data;
+    if (entry && entry->value[0])
+        wassup_cmd_open(entry->value);
+}
+
+static void
+wassup_cmd_open_pick(const char *needle)
+{
+    struct t_wassup_chat *chat;
+    struct t_wassup_chat *exact = NULL;
+    struct wassup_picker_entry *entries;
+    size_t count = 0, capacity = 0;
+    size_t digits = 0;
+    const char *p;
+
+    if (needle && needle[0])
+    {
+        for (chat = wassup_account->chats; chat; chat = chat->next_chat)
+        {
+            if ((chat->jid && weechat_strcasecmp(chat->jid, needle) == 0) ||
+                (chat->name && weechat_strcasecmp(chat->name, needle) == 0))
+            {
+                exact = chat;
+                break;
+            }
+        }
+        if (exact)
+        {
+            wassup_cmd_open(exact->jid);
+            return;
+        }
+        for (p = needle; *p; p++)
+        {
+            if (*p >= '0' && *p <= '9')
+                digits++;
+        }
+        if (strchr(needle, '@') || digits >= 6)
+        {
+            chat = wassup_find_chat(needle);
+            if (chat)
+            {
+                wassup_cmd_open(chat->jid);
+                return;
+            }
+        }
+    }
+
+    for (chat = wassup_account->chats; chat; chat = chat->next_chat)
+        capacity++;
+    if (capacity == 0)
+    {
+        wassup_error("no chats known yet");
+        return;
+    }
+    entries = calloc(capacity, sizeof(*entries));
+    if (!entries)
+    {
+        wassup_error("out of memory building chat picker");
+        return;
+    }
+    for (chat = wassup_account->chats; chat; chat = chat->next_chat)
+    {
+        struct wassup_picker_entry *entry;
+        const char *kind;
+        const char *name;
+
+        if (needle && needle[0] &&
+            !((chat->name && weechat_strcasestr(chat->name, needle)) ||
+              (chat->jid && weechat_strcasestr(chat->jid, needle))))
+            continue;
+        entry = &entries[count++];
+        name = (chat->name && chat->name[0]) ? chat->name : chat->jid;
+        kind = (chat->kind && chat->kind[0]) ? chat->kind : "dm";
+        snprintf(entry->label, sizeof(entry->label), "%s", name);
+        snprintf(entry->sublabel, sizeof(entry->sublabel), "%s  %s",
+                 strcmp(kind, "channel") == 0 ? "channel"
+                                              : (strcmp(kind, "group") == 0
+                                                     ? "group" : "dm"),
+                 chat->jid);
+        snprintf(entry->value, sizeof(entry->value), "%s", chat->jid);
+        entry->selectable = 1;
+        wassup_sanitize_text(entry->label);
+        wassup_sanitize_text(entry->sublabel);
+        wassup_utf8_trim(entry->label);
+        wassup_utf8_trim(entry->sublabel);
+    }
+    if (count == 0)
+    {
+        wassup_error("no chat matching '%s'", needle ? needle : "");
+    }
+    else if (count == 1)
+    {
+        wassup_cmd_open(entries[0].value);
+    }
+    else if (!wassup_picker_open("open", "Open a chat", entries, count,
+                                 &wassup_open_select_cb, NULL, NULL))
+    {
+        wassup_error("could not open the chat picker");
+    }
+    free(entries);
+}
+
 static int
 wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                   int argc, char **argv, char **argv_eol)
@@ -2155,10 +2260,7 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
     }
     else if (weechat_strcasecmp(cmd, "open") == 0)
     {
-        if (argc < 3)
-            wassup_error("usage: /cwassup open <name|jid|phone>");
-        else
-            wassup_cmd_open(argv_eol[2]);
+        wassup_cmd_open_pick(argc >= 3 ? argv_eol[2] : NULL);
     }
     else if (weechat_strcasecmp(cmd, "search") == 0)
     {
@@ -3037,7 +3139,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "chats:        List known chats\n"
         "names:        Refresh DM display names from contacts\n"
         "syncstate:    Re-sync deleted/muted/archived chat state\n"
-        "open:         Open a chat, or start a DM with a phone number/JID\n"
+        "open:         Open a chat, pick from matches, or start a DM\n"
         "history:      Load local history into the current chat\n"
         "more:         Load older local history into the current chat\n"
         "search:       Search local messages, in the current chat or with -all\n"

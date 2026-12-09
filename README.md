@@ -114,7 +114,7 @@ Logout / unlink:
 | `/cwassup chats` | List known chats |
 | `/cwassup names` | Refresh DM names from contacts |
 | `/cwassup syncstate` | Force a full replay of deleted/muted/archived chat state |
-| `/cwassup open <name\|jid\|phone>` | Open a chat or start a DM |
+| `/cwassup open [<name\|jid\|phone>]` | Open a chat; picker when empty or ambiguous |
 | `/cwassup history [count]` | Load local history into the current chat |
 | `/cwassup more [count]` | Load older local history (up to 1000 messages) |
 | `/cwassup search [-all] <text>` | Search local messages; Enter opens the selected chat |
@@ -175,6 +175,10 @@ message prefixes are rewritten in place when a mapping is found, so existing
 buffers do not need a history reload. Business accounts use the verified name
 from `GetUserInfo` / `WebMessageInfo.VerifiedBizName` when the contact store
 has no name.
+
+`/cwassup open` opens a known chat directly when the name, JID or phone number
+is unambiguous. With no argument, or when several chats match a partial name,
+it opens a picker instead of choosing one arbitrarily.
 
 Typing notifications go through WeeChat's typing plugin. Incoming composing
 and paused states appear in the `typing` bar item, and your own typing in a
