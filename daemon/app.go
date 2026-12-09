@@ -38,6 +38,10 @@ type App struct {
 	contactMu      sync.Mutex
 	contactsSynced bool
 
+	newsletterMu     sync.Mutex
+	newsletterGen    int
+	newsletterQueued map[string]bool
+
 	container *sqlstore.Container
 	cli       *whatsmeow.Client
 	cliMu     sync.Mutex // serializes connect / pair / logout
@@ -78,6 +82,7 @@ func NewApp(socketPath, stateDir string, mock bool) (*App, error) {
 		groupAnnouncements: make(map[string]bool),
 		groupBusy:          make(map[string]bool),
 		syncWait:           make(map[string]chan struct{}),
+		newsletterQueued:   make(map[string]bool),
 		closed:             make(chan struct{}),
 	}
 	if mock {
@@ -355,6 +360,13 @@ func (a *App) Resync(ctx context.Context, chat string, count int) error {
 	if err != nil {
 		return err
 	}
+	if jid.Server == types.NewsletterServer {
+		if count <= 0 || count > 200 {
+			count = 50
+		}
+		a.fetchNewsletter(ctx, jid, a.chatName(chat, ""), count, false)
+		return nil
+	}
 	if count <= 0 || count > 200 {
 		count = 50
 	}
@@ -510,7 +522,8 @@ func (a *App) refreshChatNames() int {
 			continue
 		}
 		jid, err := parseJID(c.JID)
-		if err != nil || jid.Server == types.GroupServer {
+		if err != nil || jid.Server == types.GroupServer ||
+			jid.Server == types.NewsletterServer {
 			continue
 		}
 		name := a.displayName(jid, "")
@@ -543,7 +556,8 @@ func (a *App) refreshSenderNames() {
 	var names []senderName
 	for _, sender := range senders {
 		jid, err := parseJID(sender)
-		if err != nil || jid.Server == types.GroupServer {
+		if err != nil || jid.Server == types.GroupServer ||
+			jid.Server == types.NewsletterServer {
 			continue
 		}
 		name := a.displayName(jid, "")

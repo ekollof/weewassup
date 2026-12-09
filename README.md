@@ -14,9 +14,9 @@ maintainable.
 receipts, contact/group names, initial history sync, local history, image /
 video / audio / document download, file upload, `/icat` previews with
 click-to-open, reactions, edits/deletes, view-once markers, group system
-messages (live and in history), mention rendering/highlights, and offline
-re-parsing are implemented. Typing uses WeeChat's built-in typing plugin;
-presence is not yet.
+messages (live and in history), mention rendering/highlights, read-only
+WhatsApp channels, and offline re-parsing are implemented. Typing uses
+WeeChat's built-in typing plugin; presence is not yet.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -159,6 +159,14 @@ WhatsApp buffer is relayed back to WhatsApp. Both directions follow the typing
 plugin options: set `typing.look.enabled_nicks on` to see others typing and
 `typing.look.enabled_self on` to send your state. The typing plugin owns the
 expiry timers, so stale states disappear on their own.
+
+## Channels
+
+Followed WhatsApp channels appear as read-only buffers. The daemon lists
+subscriptions on connect, fetches the latest posts for channels without local
+history, and keeps a live-update subscription alive while connected.
+`/cwassup resync` fetches the newest posts for the current channel. Channel
+buffers refuse typing, sending, uploads and reactions; use the phone to post.
 
 ## Configuration (`weewassup.conf`)
 

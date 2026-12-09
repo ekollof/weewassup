@@ -36,7 +36,8 @@ func parseJID(s string) (types.JID, error) {
 
 func supportedChat(jid types.JID) bool {
 	switch jid.Server {
-	case types.DefaultUserServer, types.GroupServer, types.HiddenUserServer:
+	case types.DefaultUserServer, types.GroupServer, types.HiddenUserServer,
+		types.NewsletterServer:
 		return true
 	default:
 		return false
@@ -57,6 +58,9 @@ func parseRecipientJID(s string) (types.JID, error) {
 func kindFor(jid types.JID) string {
 	if jid.Server == types.GroupServer {
 		return "group"
+	}
+	if jid.Server == types.NewsletterServer {
+		return "channel"
 	}
 	return "dm"
 }
@@ -255,6 +259,9 @@ func (a *App) Send(ctx context.Context, chat, text string) error {
 	if err != nil {
 		return err
 	}
+	if jid.Server == types.NewsletterServer {
+		return fmt.Errorf("WhatsApp channels are read-only")
+	}
 	if a.mock {
 		return a.mockSend(chat, text, jid)
 	}
@@ -330,6 +337,9 @@ func (a *App) Read(ctx context.Context, chat, msgID, sender string, ts int64) er
 	if err != nil {
 		return err
 	}
+	if cj.Server == types.NewsletterServer {
+		return a.store.ClearUnread(chat)
+	}
 	sj := cj
 	if sender != "" {
 		if parsed, err := parseJID(sender); err == nil {
@@ -351,6 +361,7 @@ func (a *App) handleEvent(raw any) {
 		}
 		a.setState("connected", me, "")
 		go a.syncContacts()
+		go a.syncNewsletters()
 	case *events.Disconnected:
 		a.setState("disconnected", "", "")
 	case *events.LoggedOut:
@@ -372,6 +383,8 @@ func (a *App) handleEvent(raw any) {
 		a.onMessage(evt)
 	case *events.ChatPresence:
 		a.onChatPresence(evt)
+	case *events.NewsletterLiveUpdate:
+		go a.handleNewsletterUpdate(evt)
 	case *events.UndecryptableMessage:
 		if !evt.IsUnavailable {
 			log.Printf("undecryptable message in %s from %s", evt.Info.Chat, evt.Info.Sender)
@@ -440,7 +453,8 @@ func (a *App) stubParams(params []string) []string {
 // onChatPresence forwards typing and recording state to the plugin, which
 // feeds WeeChat's built-in typing plugin.
 func (a *App) onChatPresence(evt *events.ChatPresence) {
-	if evt.IsFromMe || !supportedChat(evt.Chat) {
+	if evt.IsFromMe || evt.Chat.Server == types.NewsletterServer ||
+		!supportedChat(evt.Chat) {
 		return
 	}
 	name := ""
@@ -636,6 +650,10 @@ func (a *App) onMessage(evt *events.Message) {
 			senderName = biz
 			bizName = biz
 		}
+	}
+	if info.Chat.Server == types.NewsletterServer {
+		sender = chat
+		senderName = a.chatName(chat, "")
 	}
 
 	m := Message{
@@ -833,6 +851,10 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			}
 			if isSystem {
 				senderName = "system"
+			}
+			if jid.Server == types.NewsletterServer {
+				sender = chat
+				senderName = name
 			}
 			if waiter != nil && media != nil && key.GetID() != "" {
 				mediaDownloads = append(mediaDownloads, mediaDownloadJob{

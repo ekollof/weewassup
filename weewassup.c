@@ -323,6 +323,7 @@ wassup_print_chat_list(struct json_object *chats)
         int unread = (int)wassup_jll(c, "unread", 0);
         char name_buf[256];
         char jid_buf[256];
+        const char *kind_text;
 
         snprintf(name_buf, sizeof(name_buf), "%s",
                  (name && name[0]) ? name : ((jid && jid[0]) ? jid : "?"));
@@ -331,12 +332,17 @@ wassup_print_chat_list(struct json_object *chats)
         wassup_utf8_fix(jid_buf);
         wassup_utf8_trim(name_buf);
         wassup_utf8_trim(jid_buf);
+        kind_text = "dm   ";
+        if (kind && strcmp(kind, "group") == 0)
+            kind_text = "group";
+        else if (kind && strcmp(kind, "channel") == 0)
+            kind_text = "chan ";
 
         wassup_printf("  %s%-28s%s %s%s%s%s",
                       weechat_color("white"),
                       name_buf,
                       weechat_color("reset"),
-                      (kind && strcmp(kind, "group") == 0) ? "group" : "dm ",
+                      kind_text,
                       unread > 0 ? "  " : "",
                       unread > 0 ? "[unread]" : "",
                       "");
@@ -1743,6 +1749,8 @@ wassup_typing_self_cb(const void *pointer, void *data, const char *signal,
         return WEECHAT_RC_OK;
     chat = wassup_chat_from_buffer(buffer);
     if (!chat)
+        return WEECHAT_RC_OK;
+    if (chat->kind && strcmp(chat->kind, "channel") == 0)
         return WEECHAT_RC_OK;
     if (strcmp(signal, "typing_self_typing") == 0)
         state = "composing";

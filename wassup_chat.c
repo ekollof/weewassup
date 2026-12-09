@@ -341,7 +341,8 @@ wassup_chat_buffer_create(struct t_wassup_chat *chat)
     wassup_utf8_trim(short_name);
 
     weechat_buffer_set(buffer, "localvar_set_type",
-                       (chat->kind && strcmp(chat->kind, "group") == 0)
+                       (chat->kind && (strcmp(chat->kind, "group") == 0 ||
+                                       strcmp(chat->kind, "channel") == 0))
                            ? "channel" : "private");
     weechat_buffer_set(buffer, "localvar_set_server", "default");
     weechat_buffer_set(buffer, "localvar_set_channel",
@@ -507,6 +508,15 @@ wassup_chat_send_read(struct t_wassup_chat *chat)
     if (!chat || !chat->last_in_id || !chat->last_in_id[0] ||
         chat->last_in_ts <= 0)
         return;
+    if (chat->kind && strcmp(chat->kind, "channel") == 0)
+    {
+        if (chat->unread > 0)
+        {
+            chat->unread = 0;
+            wassup_chat_set_title(chat);
+        }
+        return;
+    }
     if (!weechat_config_boolean(wassup_config.look_read_on_focus))
         return;
     if (!chat->account || !chat->account->state ||
@@ -1073,8 +1083,14 @@ wassup_chat_input_cb(const void *pointer, void *data,
 
     (void)data;
     (void)buffer;
-    if (chat && input && input[0])
-        wassup_chat_send_text(chat, input);
+    if (!chat || !input || !input[0])
+        return WEECHAT_RC_OK;
+    if (chat->kind && strcmp(chat->kind, "channel") == 0)
+    {
+        wassup_error("WhatsApp channels are read-only");
+        return WEECHAT_RC_OK_EAT;
+    }
+    wassup_chat_send_text(chat, input);
     return WEECHAT_RC_OK;
 }
 

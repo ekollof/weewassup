@@ -100,6 +100,33 @@ func TestSetMessageEdit(t *testing.T) {
 	}
 }
 
+func TestIngestNewsletter(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	a := &App{store: s, hub: newHub()}
+	jid := types.NewJID("123", types.NewsletterServer)
+	a.ingestNewsletter(jid, "News", []*types.NewsletterMessage{{
+		MessageID: types.MessageID("m1"),
+		Timestamp: time.Unix(5000, 0),
+		Message:   &waE2E.Message{Conversation: proto.String("hello")},
+	}}, false)
+	msgs, err := s.Messages(jid.String(), 10, 0)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("Messages() = %+v, %v", msgs, err)
+	}
+	if msgs[0].Text != "hello" || msgs[0].SenderName != "News" ||
+		msgs[0].Sender != jid.String() {
+		t.Fatalf("newsletter message = %+v", msgs[0])
+	}
+	c, err := s.Chat(jid.String())
+	if err != nil || c.Kind != "channel" || c.Name != "News" {
+		t.Fatalf("newsletter chat = %+v, %v", c, err)
+	}
+}
+
 func TestRecordGroupChanges(t *testing.T) {
 	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
 	if err != nil {

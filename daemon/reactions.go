@@ -181,6 +181,9 @@ func (a *App) sendReaction(ctx context.Context, chat, id, emoji string) error {
 	if err != nil {
 		return err
 	}
+	if jid.Server == types.NewsletterServer {
+		return fmt.Errorf("WhatsApp channels are read-only")
+	}
 	target, err := a.store.reactionTarget(chat, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("no matching message in local history")

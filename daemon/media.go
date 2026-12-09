@@ -348,6 +348,9 @@ func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
 	if err != nil {
 		return err
 	}
+	if jid.Server == types.NewsletterServer {
+		return fmt.Errorf("WhatsApp channels are read-only")
+	}
 	if a.mock {
 		return a.mockUpload(chat, path, caption, jid)
 	}
