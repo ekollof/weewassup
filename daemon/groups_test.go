@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -53,6 +54,34 @@ func TestCreateGroupValidation(t *testing.T) {
 	if _, _, err := a.CreateGroup(ctx, "Family",
 		[]string{"31612345678"}); err == nil {
 		t.Fatal("mock group creation unexpectedly succeeded")
+	}
+}
+
+func TestMockGroupMembers(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	group := "120363000000000001@g.us"
+	for _, m := range []Message{
+		{Chat: group, ID: "1", Sender: "1@s.whatsapp.net", SenderName: "Alice", Text: "hi", IsGroup: true},
+		{Chat: group, ID: "2", Sender: "2@s.whatsapp.net", SenderName: "Bob", Text: "yo", IsGroup: true},
+	} {
+		if _, err := s.InsertMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{mock: true, store: s}
+	members, err := a.GroupMembers(context.Background(), group)
+	if err != nil || len(members) != 2 {
+		t.Fatalf("GroupMembers() = %+v, %v", members, err)
+	}
+	if members[0].Name != "Alice" || members[1].Name != "Bob" {
+		t.Fatalf("members = %+v", members)
+	}
+	if _, err := a.GroupMembers(context.Background(), "123@s.whatsapp.net"); err == nil {
+		t.Fatal("direct chat accepted as a group")
 	}
 }
 

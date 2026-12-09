@@ -609,6 +609,80 @@ wassup_reply_target_cb(const struct wassup_picker_entry *entry, void *data)
     }
 }
 
+static char wassup_member_chat[256];
+static char wassup_member_jid[256];
+static char wassup_member_name[192];
+
+static void
+wassup_member_action_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    struct json_object *request;
+    struct json_object *participants;
+    const char *action;
+
+    (void)data;
+    if (!entry || !entry->value[0] || strcmp(entry->value, "cancel") == 0)
+        return;
+    action = entry->value;
+    request = wassup_request_new(wassup_account, action);
+    if (!request)
+        return;
+    json_object_object_add(request, "chat",
+                           json_object_new_string(wassup_member_chat));
+    participants = json_object_new_array();
+    if (participants)
+    {
+        json_object_array_add(participants,
+                              json_object_new_string(wassup_member_jid));
+        json_object_object_add(request, "participants", participants);
+    }
+    wassup_request_send(wassup_account, request);
+    wassup_printf("%srequested %s for %s", weechat_prefix("network"), action,
+                  wassup_member_name);
+}
+
+static void
+wassup_member_select_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    struct wassup_picker_entry actions[5];
+    struct wassup_picker_entry *action;
+    char title[256];
+    size_t count = 0;
+
+    (void)data;
+    if (!entry || !entry->value[0])
+        return;
+    snprintf(wassup_member_jid, sizeof(wassup_member_jid), "%s", entry->value);
+    snprintf(wassup_member_name, sizeof(wassup_member_name), "%s",
+             entry->label);
+    if (!entry->value_int)
+    {
+        if (strcmp(entry->aux, "member") == 0)
+        {
+            action = &actions[count++];
+            snprintf(action->label, sizeof(action->label),
+                     "Promote to admin");
+            snprintf(action->value, sizeof(action->value), "promote");
+        }
+        else if (strcmp(entry->aux, "admin") == 0)
+        {
+            action = &actions[count++];
+            snprintf(action->label, sizeof(action->label),
+                     "Demote to member");
+            snprintf(action->value, sizeof(action->value), "demote");
+        }
+        action = &actions[count++];
+        snprintf(action->label, sizeof(action->label), "Remove from group");
+        snprintf(action->value, sizeof(action->value), "remove");
+    }
+    action = &actions[count++];
+    snprintf(action->label, sizeof(action->label), "Cancel");
+    snprintf(action->value, sizeof(action->value), "cancel");
+    snprintf(title, sizeof(title), "Manage %s", entry->label);
+    wassup_picker_open("member-action", title, actions, count,
+                       &wassup_member_action_cb, NULL, NULL);
+}
+
 static void
 wassup_handle_response(struct json_object *obj)
 {
@@ -873,6 +947,74 @@ wassup_handle_response(struct json_object *obj)
                                         entries, count,
                                         &wassup_reply_target_cb, NULL, NULL))
                     wassup_error("no messages available for the reply picker");
+                free(entries);
+            }
+        }
+    }
+    else if (strcmp(cmd, "members") == 0)
+    {
+        struct json_object *members = NULL;
+
+        if (json_object_object_get_ex(obj, "members", &members) &&
+            json_object_is_type(members, json_type_array))
+        {
+            size_t i, size = json_object_array_length(members);
+            const char *chat_jid = wassup_jstr(obj, "chat");
+
+            if (size == 0)
+            {
+                wassup_printf("%sno members returned",
+                              weechat_prefix("network"));
+            }
+            else
+            {
+                struct wassup_picker_entry *entries =
+                    calloc(size, sizeof(*entries));
+                size_t count = 0;
+
+                if (!entries)
+                {
+                    wassup_error("out of memory building members picker");
+                    return;
+                }
+                snprintf(wassup_member_chat, sizeof(wassup_member_chat), "%s",
+                         chat_jid ? chat_jid : "");
+                for (i = 0; i < size && count < 500; i++)
+                {
+                    struct json_object *m =
+                        json_object_array_get_idx(members, i);
+                    const char *jid = wassup_jstr(m, "jid");
+                    const char *name = wassup_jstr(m, "name");
+                    const char *role = wassup_jstr(m, "role");
+                    int me = wassup_jbool(m, "me");
+                    struct wassup_picker_entry *entry = &entries[count];
+                    const char *role_text = "member";
+
+                    if (!jid || !jid[0])
+                        continue;
+                    if (role && strcmp(role, "super") == 0)
+                        role_text = "owner";
+                    else if (role && strcmp(role, "admin") == 0)
+                        role_text = "admin";
+                    snprintf(entry->label, sizeof(entry->label), "%s",
+                             (name && name[0]) ? name : jid);
+                    snprintf(entry->sublabel, sizeof(entry->sublabel),
+                             "%s%s  %s", role_text, me ? " (you)" : "", jid);
+                    snprintf(entry->value, sizeof(entry->value), "%s", jid);
+                    snprintf(entry->aux, sizeof(entry->aux), "%s",
+                             role ? role : "member");
+                    entry->value_int = me;
+                    entry->selectable = 1;
+                    wassup_sanitize_text(entry->label);
+                    wassup_sanitize_text(entry->sublabel);
+                    wassup_utf8_trim(entry->label);
+                    wassup_utf8_trim(entry->sublabel);
+                    count++;
+                }
+                if (!wassup_picker_open("members", "Group members", entries,
+                                        count, &wassup_member_select_cb, NULL,
+                                        NULL))
+                    wassup_error("could not open the members picker");
                 free(entries);
             }
         }
@@ -1588,6 +1730,7 @@ wassup_cmd_help(void)
     wassup_printf("                       Make members group admins");
     wassup_printf("  demote <phone|jid> [more...]");
     wassup_printf("                       Remove admin rights from members");
+    wassup_printf("  members              Pick a group member to promote, demote or remove");
     wassup_printf("  leave -yes           Leave the current group");
     wassup_printf("  expire <timer>       Set disappearing messages (off|24h|7d|90d)");
     wassup_printf("  mute [8h|1d|1w|forever]  Mute the current chat");
@@ -1979,6 +2122,24 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 json_object_object_add(request, "chat",
                                        json_object_new_string(chat->jid));
                 wassup_request_participants(request, argc, argv, 2);
+                wassup_request_send(wassup_account, request);
+            }
+        }
+    }
+    else if (weechat_strcasecmp(cmd, "members") == 0)
+    {
+        chat = wassup_command_chat(buffer);
+        if (!chat || !chat->kind || strcmp(chat->kind, "group") != 0)
+        {
+            wassup_error("run this in a group buffer");
+        }
+        else
+        {
+            request = wassup_request_new(wassup_account, "members");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
                 wassup_request_send(wassup_account, request);
             }
         }
@@ -2585,7 +2746,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|more [count]|search [-all] <text>|resync|reparse|create|add|remove|promote|demote|leave|expire|mute|unmute|archive|unarchive|forget|"
+        "history|more [count]|search [-all] <text>|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
         "send|reply <text>|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
@@ -2606,6 +2767,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "remove:       Remove members from the current group\n"
         "promote:      Make members group admins\n"
         "demote:       Remove admin rights from members\n"
+        "members:      Pick a member and manage their role\n"
         "leave -yes:   Leave the current group\n"
         "expire:       Set disappearing messages (off, 24h, 7d, 90d)\n"
         "mute:         Mute the chat for 8h, 1d, 1w or forever\n"
@@ -2626,7 +2788,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|more|search|resync|reparse|create|add|remove|promote|demote|leave|expire|mute|unmute|archive|unarchive|forget|"
+        "history|more|search|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
         "send|reply|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 

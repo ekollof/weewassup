@@ -124,6 +124,7 @@ Logout / unlink:
 | `/cwassup remove <phone\|jid> [...]` | Remove members from the current group |
 | `/cwassup promote <phone\|jid> [...]` | Make members group admins |
 | `/cwassup demote <phone\|jid> [...]` | Remove admin rights from members |
+| `/cwassup members` | Pick a member to promote, demote or remove |
 | `/cwassup leave -yes` | Leave the current group |
 | `/cwassup expire <off\|24h\|7d\|90d>` | Set the chat's disappearing-message timer |
 | `/cwassup mute [8h\|1d\|1w\|forever]` | Mute the current chat (default 8h) |
@@ -206,6 +207,8 @@ a new message arrives or `/cwassup open` is used. `/cwassup archive` and
 buffer to use it. In a group buffer, `/cwassup add`, `remove`, `promote` and
 `demote` take one or more phone numbers or JIDs, and `/cwassup leave -yes`
 leaves the group. Phone numbers may be entered with spaces or a leading `+`.
+`/cwassup members` opens a picker of participants with owner/admin/member
+roles; selecting someone opens a second picker with the allowed actions.
 Changes made from the phone still appear as grey system lines.
 
 Deleting a chat on the phone removes its messages, media and WeeChat buffer

@@ -345,6 +345,9 @@ func (a *App) handle(c *wsClient, req request) {
 	case "leave":
 		resp.Chat = req.Chat
 		err = a.LeaveGroup(ctx, req.Chat)
+	case "members":
+		resp.Chat = req.Chat
+		resp.Members, err = a.GroupMembers(ctx, req.Chat)
 	case "expire":
 		resp.Chat = req.Chat
 		var seconds int64

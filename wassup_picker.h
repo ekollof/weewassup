@@ -9,6 +9,7 @@ struct wassup_picker_entry
     char sublabel[192];
     char value[256];
     char aux[256];
+    int value_int;
     int selectable;
 };
 

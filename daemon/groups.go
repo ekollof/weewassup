@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -176,6 +177,102 @@ func matchGroupParticipants(members []types.GroupParticipant, participants []typ
 		out = append(out, matched)
 	}
 	return out
+}
+
+// GroupMembers returns the participant list with display names and roles.
+func (a *App) GroupMembers(ctx context.Context, chat string) ([]Member, error) {
+	jid, err := parseJID(chat)
+	if err != nil {
+		return nil, err
+	}
+	if jid.Server != types.GroupServer {
+		return nil, fmt.Errorf("%s is not a group", chat)
+	}
+	if a.mock {
+		return a.mockGroupMembers(chat), nil
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return nil, errNotPaired
+	}
+	info, err := a.cli.GetGroupInfo(ctx, jid)
+	if err != nil {
+		return nil, err
+	}
+	self, _ := parseJID(a.selfJID())
+	members := make([]Member, 0, len(info.Participants))
+	for _, participant := range info.Participants {
+		name := participant.DisplayName
+		if name == "" {
+			name = a.displayName(participant.JID, "")
+		}
+		if (name == "" || name == participant.JID.User) &&
+			!participant.PhoneNumber.IsEmpty() {
+			name = a.displayName(participant.PhoneNumber, "")
+		}
+		if name == "" {
+			name = participant.JID.User
+		}
+		role := "member"
+		if participant.IsSuperAdmin {
+			role = "super"
+		} else if participant.IsAdmin {
+			role = "admin"
+		}
+		me := !self.IsEmpty() &&
+			(participant.JID.ToNonAD() == self ||
+				participant.PhoneNumber.ToNonAD() == self)
+		members = append(members, Member{
+			JID:  participant.JID.String(),
+			Name: name,
+			Role: role,
+			Me:   me,
+		})
+	}
+	sort.SliceStable(members, func(i, j int) bool {
+		ri, rj := memberRank(members[i].Role), memberRank(members[j].Role)
+		if ri != rj {
+			return ri < rj
+		}
+		return strings.ToLower(members[i].Name) <
+			strings.ToLower(members[j].Name)
+	})
+	return members, nil
+}
+
+func memberRank(role string) int {
+	switch role {
+	case "super":
+		return 0
+	case "admin":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func (a *App) mockGroupMembers(chat string) []Member {
+	msgs, _ := a.store.Messages(chat, 100, 0)
+	seen := make(map[string]bool)
+	var members []Member
+	for _, m := range msgs {
+		if m.Sender == "" || m.Sender == chat || seen[m.Sender] {
+			continue
+		}
+		seen[m.Sender] = true
+		name := m.SenderName
+		if name == "" {
+			name = m.Sender
+		}
+		members = append(members, Member{
+			JID: m.Sender, Name: name, Role: "member",
+		})
+	}
+	if len(members) == 0 {
+		members = append(members, Member{
+			JID: "mock@s.whatsapp.net", Name: "me", Role: "admin", Me: true,
+		})
+	}
+	return members
 }
 
 func (a *App) LeaveGroup(ctx context.Context, chat string) error {
