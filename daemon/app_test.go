@@ -402,6 +402,49 @@ func TestOwnMessagesAndDelete(t *testing.T) {
 	}
 }
 
+func TestEditTargetsAndEdit(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	chat := "c@s.whatsapp.net"
+	for _, m := range []Message{
+		{Chat: chat, ID: "m1", TS: 1, Text: "hello", FromMe: true},
+		{Chat: chat, ID: "m2", TS: 2, Text: "[image]", FromMe: true, MediaKind: "image"},
+		{Chat: chat, ID: "m3", TS: 3, Text: "theirs", SenderName: "Alice"},
+		{Chat: chat, ID: "m4", TS: 4, Text: "[deleted]", FromMe: true},
+	} {
+		if _, err := s.InsertMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{mock: true, store: s, hub: newHub()}
+	ctx := context.Background()
+	own, err := a.EditTargets(chat, 10)
+	if err != nil || len(own) != 1 || own[0].ID != "m1" {
+		t.Fatalf("EditTargets() = %+v, %v", own, err)
+	}
+	if err := a.EditMessage(ctx, chat, "m1", "edited"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages(chat, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.ID == "m1" && m.Text != "edited" {
+			t.Fatalf("edit left %+v", m)
+		}
+	}
+	if err := a.EditMessage(ctx, chat, "m3", "nope"); err == nil {
+		t.Fatal("editing someone else's message succeeded")
+	}
+	if err := a.EditMessage(ctx, chat, "m2", "caption"); err == nil {
+		t.Fatal("editing media succeeded")
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

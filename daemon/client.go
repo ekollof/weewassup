@@ -427,6 +427,95 @@ func (a *App) DeleteMessage(ctx context.Context, chat, id string) error {
 	return nil
 }
 
+// EditTargets returns recent outgoing text messages for editing.
+func (a *App) EditTargets(chat string, limit int) ([]Message, error) {
+	if chat == "" {
+		return nil, fmt.Errorf("no chat")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	all, err := a.store.Messages(chat, limit*2, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Message, 0, limit)
+	for _, m := range all {
+		if !m.FromMe || m.MediaKind != "" || m.Text == "" ||
+			m.Text == "[deleted]" || m.SenderName == "system" {
+			continue
+		}
+		out = append(out, m)
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
+// EditMessage replaces the text of one of the user's own messages.
+func (a *App) EditMessage(ctx context.Context, chat, id, text string) error {
+	if chat == "" || id == "" {
+		return fmt.Errorf("no message selected")
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return fmt.Errorf("empty message")
+	}
+	jid, err := parseRecipientJID(chat)
+	if err != nil {
+		return err
+	}
+	if jid.Server == types.NewsletterServer {
+		return fmt.Errorf("WhatsApp channels are read-only")
+	}
+	fromMe, oldText, mediaKind, raw, err := a.store.MessageEditContent(chat, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("the message is no longer stored")
+	}
+	if err != nil {
+		return err
+	}
+	if !fromMe {
+		return fmt.Errorf("you can only edit your own messages")
+	}
+	if mediaKind != "" || oldText == "" || oldText == "[deleted]" {
+		return fmt.Errorf("only text messages can be edited")
+	}
+	content := &waE2E.Message{Conversation: proto.String(text)}
+	if len(raw) > 0 {
+		var old waE2E.Message
+		if proto.Unmarshal(raw, &old) == nil {
+			if ci := messageContext(&old); ci != nil {
+				content = &waE2E.Message{
+					ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+						Text:        proto.String(text),
+						ContextInfo: ci,
+					},
+				}
+			}
+		}
+	}
+	if !a.mock {
+		if a.cli == nil || !a.cli.IsLoggedIn() {
+			return errNotPaired
+		}
+		edit := a.cli.BuildEdit(jid, types.MessageID(id), content)
+		if _, err := a.cli.SendMessage(ctx, jid, edit); err != nil {
+			return err
+		}
+	}
+	display := a.messageText(content)
+	if err := a.store.SetMessageEdit(chat, id, display,
+		marshalRaw(content), false); err != nil {
+		return err
+	}
+	a.hub.broadcast(eventMessageChanged{
+		Event: "message_changed", Chat: chat, ID: id, Kind: "edit",
+	})
+	return nil
+}
+
 // Reply sends a text message quoting an existing stored message.
 func (a *App) Reply(ctx context.Context, chat, text, targetID, targetSender string) error {
 	if chat == "" {

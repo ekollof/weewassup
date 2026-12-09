@@ -45,6 +45,7 @@ struct t_wassup_chat
     char *last_in_sender;
     char *reply_to_id;
     char *reply_to_sender;
+    char *edit_id;
     char *presence;
     long long last_in_ts;
     long long last_ts;
@@ -132,6 +133,9 @@ void wassup_chat_send_reply(struct t_wassup_chat *chat, const char *text);
 void wassup_chat_set_reply_target(struct t_wassup_chat *chat, const char *id,
                                   const char *sender);
 void wassup_chat_clear_reply_target(struct t_wassup_chat *chat);
+void wassup_chat_set_edit_target(struct t_wassup_chat *chat, const char *id);
+void wassup_chat_clear_edit_target(struct t_wassup_chat *chat);
+void wassup_chat_send_edit(struct t_wassup_chat *chat, const char *text);
 void wassup_chat_print_history(struct t_wassup_chat *chat,
                                struct json_object *messages);
 void wassup_chat_print_media(struct t_wassup_chat *chat, const char *path,

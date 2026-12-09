@@ -606,6 +606,19 @@ WHERE m.text LIKE ? ESCAPE '\'
 	return out, rows.Err()
 }
 
+// MessageEditContent returns the fields needed to edit a stored message.
+func (s *Store) MessageEditContent(chat, id string) (bool, string, string, []byte, error) {
+	var fromMe int
+	var text, mediaKind string
+	var raw []byte
+	err := s.db.QueryRow(`
+SELECT from_me, text, media_kind, raw_message FROM messages
+WHERE chat = ? AND id = ?
+  AND (expires_at = 0 OR expires_at > CAST(strftime('%s','now') AS INTEGER))`,
+		chat, id).Scan(&fromMe, &text, &mediaKind, &raw)
+	return fromMe != 0, text, mediaKind, raw, err
+}
+
 func (s *Store) SetChatName(jid, name string) error {
 	if name == "" {
 		return nil

@@ -323,6 +323,12 @@ func (a *App) handle(c *wsClient, req request) {
 	case "ownmessages":
 		resp.Chat = req.Chat
 		resp.Messages, err = a.OwnMessages(req.Chat, req.Limit)
+	case "edittargets":
+		resp.Chat = req.Chat
+		resp.Messages, err = a.EditTargets(req.Chat, req.Limit)
+	case "edit":
+		resp.Chat = req.Chat
+		err = a.EditMessage(ctx, req.Chat, req.MessageID, req.Text)
 	case "delete":
 		resp.Chat = req.Chat
 		err = a.DeleteMessage(ctx, req.Chat, req.MessageID)

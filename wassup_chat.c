@@ -357,6 +357,8 @@ wassup_chat_buffer_create(struct t_wassup_chat *chat)
     weechat_buffer_set(buffer, "nicklist", "0");
     if (chat->reply_to_id)
         weechat_buffer_set(buffer, "input_prompt", "[reply]");
+    else if (chat->edit_id)
+        weechat_buffer_set(buffer, "input_prompt", "[edit]");
 
     chat->buffer = buffer;
     wassup_chat_apply_visibility(chat);
@@ -474,6 +476,7 @@ wassup_chat_forget(struct t_wassup_account *account, const char *jid)
     if (!chat)
         return;
     wassup_chat_clear_reply_target(chat);
+    wassup_chat_clear_edit_target(chat);
     if (chat->buffer)
     {
         wassup_chat_reset_typing(chat);
@@ -502,6 +505,7 @@ wassup_chat_clear(struct t_wassup_chat *chat)
     if (!chat)
         return;
     wassup_chat_clear_reply_target(chat);
+    wassup_chat_clear_edit_target(chat);
     wassup_chat_stop_history(chat);
     chat->history_loaded = 0;
     chat->history_pending = 0;
@@ -609,7 +613,8 @@ wassup_chat_clear_reply_target(struct t_wassup_chat *chat)
     free(chat->reply_to_sender);
     chat->reply_to_sender = NULL;
     if (chat->buffer)
-        weechat_buffer_set(chat->buffer, "input_prompt", "");
+        weechat_buffer_set(chat->buffer, "input_prompt",
+                           chat->edit_id ? "[edit]" : "");
 }
 
 void
@@ -618,11 +623,61 @@ wassup_chat_set_reply_target(struct t_wassup_chat *chat, const char *id,
 {
     if (!chat || !id || !id[0])
         return;
+    wassup_chat_clear_edit_target(chat);
     wassup_chat_clear_reply_target(chat);
     chat->reply_to_id = strdup(id);
     chat->reply_to_sender = (sender && sender[0]) ? strdup(sender) : NULL;
     if (chat->buffer)
         weechat_buffer_set(chat->buffer, "input_prompt", "[reply]");
+}
+
+void
+wassup_chat_clear_edit_target(struct t_wassup_chat *chat)
+{
+    if (!chat)
+        return;
+    free(chat->edit_id);
+    chat->edit_id = NULL;
+    if (chat->buffer)
+        weechat_buffer_set(chat->buffer, "input_prompt",
+                           chat->reply_to_id ? "[reply]" : "");
+}
+
+void
+wassup_chat_set_edit_target(struct t_wassup_chat *chat, const char *id)
+{
+    if (!chat || !id || !id[0])
+        return;
+    wassup_chat_clear_reply_target(chat);
+    wassup_chat_clear_edit_target(chat);
+    chat->edit_id = strdup(id);
+    if (chat->buffer)
+        weechat_buffer_set(chat->buffer, "input_prompt", "[edit]");
+}
+
+void
+wassup_chat_send_edit(struct t_wassup_chat *chat, const char *text)
+{
+    struct json_object *request;
+
+    if (!chat || !chat->edit_id || !text || !text[0])
+        return;
+    if (!chat->account || !chat->account->state ||
+        strcmp(chat->account->state, "connected") != 0)
+    {
+        wassup_error("not connected to WhatsApp");
+        return;
+    }
+    request = wassup_request_new(chat->account, "edit");
+    if (!request)
+        return;
+    json_object_object_add(request, "chat", json_object_new_string(chat->jid));
+    json_object_object_add(request, "text", json_object_new_string(text));
+    json_object_object_add(request, "message_id",
+                           json_object_new_string(chat->edit_id));
+    if (wassup_request_send(chat->account, request) != 0)
+        wassup_error("failed to edit message");
+    wassup_chat_clear_edit_target(chat);
 }
 
 void
@@ -1322,6 +1377,11 @@ wassup_chat_input_cb(const void *pointer, void *data,
         wassup_chat_send_reply(chat, input);
         return WEECHAT_RC_OK;
     }
+    if (chat->edit_id)
+    {
+        wassup_chat_send_edit(chat, input);
+        return WEECHAT_RC_OK;
+    }
     wassup_chat_send_text(chat, input);
     return WEECHAT_RC_OK;
 }
@@ -1472,6 +1532,7 @@ wassup_buffers_close_all(struct t_wassup_account *account)
         free(chat->last_in_sender);
         free(chat->reply_to_id);
         free(chat->reply_to_sender);
+        free(chat->edit_id);
         free(chat->presence);
         free(chat);
     }
