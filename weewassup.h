@@ -43,6 +43,7 @@ struct t_wassup_chat
     struct t_gui_buffer *buffer;
     char *last_in_id;
     char *last_in_sender;
+    char *presence;
     long long last_in_ts;
     long long last_ts;
     int unread;
@@ -115,6 +116,9 @@ void wassup_chat_update_reactions(struct t_wassup_chat *chat, const char *id,
 void wassup_chat_set_typing(struct t_wassup_chat *chat, const char *nick,
                             const char *state);
 void wassup_chat_reset_typing(struct t_wassup_chat *chat);
+void wassup_chat_request_presence(struct t_wassup_chat *chat);
+void wassup_chat_set_presence(struct t_wassup_chat *chat, const char *text);
+void wassup_chats_clear_presence(struct t_wassup_account *account);
 void wassup_chat_print_history(struct t_wassup_chat *chat,
                                struct json_object *messages);
 void wassup_chat_print_media(struct t_wassup_chat *chat, const char *path,

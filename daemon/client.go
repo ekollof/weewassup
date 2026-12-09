@@ -383,6 +383,8 @@ func (a *App) handleEvent(raw any) {
 		a.onMessage(evt)
 	case *events.ChatPresence:
 		a.onChatPresence(evt)
+	case *events.Presence:
+		a.onPresence(evt)
 	case *events.NewsletterLiveUpdate:
 		go a.handleNewsletterUpdate(evt)
 	case *events.UndecryptableMessage:

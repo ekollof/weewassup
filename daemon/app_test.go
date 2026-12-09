@@ -100,6 +100,19 @@ func TestSetMessageEdit(t *testing.T) {
 	}
 }
 
+func TestPresenceChatLookup(t *testing.T) {
+	a := &App{
+		presenceChat: map[string]string{"123@s.whatsapp.net": "chat"},
+		presenceAt:   make(map[string]time.Time),
+	}
+	if got := a.presenceChatFor(types.NewJID("123", types.DefaultUserServer)); got != "chat" {
+		t.Fatalf("presenceChatFor() = %q", got)
+	}
+	if got := a.presenceChatFor(types.NewJID("999", types.DefaultUserServer)); got != "" {
+		t.Fatalf("unknown presence mapped to %q", got)
+	}
+}
+
 func TestIngestNewsletter(t *testing.T) {
 	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
 	if err != nil {

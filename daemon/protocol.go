@@ -97,6 +97,13 @@ type eventTyping struct {
 	Media  string `json:"media,omitempty"`
 }
 
+type eventPresence struct {
+	Event       string `json:"event"`
+	Chat        string `json:"chat"`
+	Unavailable bool   `json:"unavailable"`
+	LastSeen    int64  `json:"last_seen,omitempty"`
+}
+
 type eventSync struct {
 	Event    string `json:"event"`
 	Chats    int    `json:"chats"`

@@ -13,6 +13,7 @@
 static struct t_gui_buffer *wassup_chat_buffer_create(struct t_wassup_chat *chat);
 static void wassup_chat_apply_visibility(struct t_wassup_chat *chat);
 static void wassup_chat_stop_history(struct t_wassup_chat *chat);
+static void wassup_chat_set_title(struct t_wassup_chat *chat);
 static int wassup_chat_input_cb(const void *pointer, void *data,
                                 struct t_gui_buffer *buffer,
                                 const char *input);
@@ -364,12 +365,20 @@ static void
 wassup_chat_set_title(struct t_wassup_chat *chat)
 {
     char title[192];
+    const char *presence;
 
     if (!chat || !chat->buffer)
         return;
-    if (chat->unread > 0)
+    presence = (chat->presence && chat->presence[0]) ? chat->presence : NULL;
+    if (chat->unread > 0 && presence)
+        snprintf(title, sizeof(title), "%s (%d new) - %s",
+                 wassup_chat_display_name(chat), chat->unread, presence);
+    else if (chat->unread > 0)
         snprintf(title, sizeof(title), "%s (%d new)",
                  wassup_chat_display_name(chat), chat->unread);
+    else if (presence)
+        snprintf(title, sizeof(title), "%s - %s",
+                 wassup_chat_display_name(chat), presence);
     else
         snprintf(title, sizeof(title), "%s", wassup_chat_display_name(chat));
     wassup_utf8_trim(title);
@@ -401,6 +410,55 @@ wassup_chat_reset_typing(struct t_wassup_chat *chat)
     if (chat && chat->buffer)
         weechat_hook_signal_send("typing_reset_buffer",
                                  WEECHAT_HOOK_SIGNAL_POINTER, chat->buffer);
+}
+
+void
+wassup_chat_request_presence(struct t_wassup_chat *chat)
+{
+    struct json_object *request;
+
+    if (!chat || !chat->jid || !chat->kind || strcmp(chat->kind, "dm") != 0)
+        return;
+    if (!chat->account || !chat->account->state ||
+        strcmp(chat->account->state, "connected") != 0)
+        return;
+    request = wassup_request_new(chat->account, "presence");
+    if (!request)
+        return;
+    json_object_object_add(request, "chat", json_object_new_string(chat->jid));
+    wassup_request_send(chat->account, request);
+}
+
+void
+wassup_chat_set_presence(struct t_wassup_chat *chat, const char *text)
+{
+    char *copy = NULL;
+
+    if (!chat)
+        return;
+    if (text && text[0])
+    {
+        copy = strdup(text);
+        if (copy)
+        {
+            wassup_utf8_fix(copy);
+            wassup_utf8_trim(copy);
+        }
+    }
+    free(chat->presence);
+    chat->presence = copy;
+    wassup_chat_set_title(chat);
+}
+
+void
+wassup_chats_clear_presence(struct t_wassup_account *account)
+{
+    struct t_wassup_chat *chat;
+
+    if (!account)
+        return;
+    for (chat = account->chats; chat; chat = chat->next_chat)
+        wassup_chat_set_presence(chat, NULL);
 }
 
 void
@@ -1149,6 +1207,7 @@ wassup_buffer_switch_cb(const void *pointer, void *data,
         wassup_chat_request_history(chat, 0);
     }
     wassup_chat_send_read(chat);
+    wassup_chat_request_presence(chat);
     return WEECHAT_RC_OK;
 }
 
@@ -1230,6 +1289,7 @@ wassup_buffers_close_all(struct t_wassup_account *account)
         free(chat->kind);
         free(chat->last_in_id);
         free(chat->last_in_sender);
+        free(chat->presence);
         free(chat);
     }
     account->chats = NULL;

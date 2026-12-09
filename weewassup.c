@@ -302,6 +302,21 @@ wassup_account_set_state(const char *state, const char *me, const char *reason)
                       (reason && reason[0]) ? ": " : "",
                       (reason && reason[0]) ? reason : "");
     }
+    if (wassup_account)
+    {
+        if (strcmp(state, "connected") == 0)
+        {
+            struct t_wassup_chat *current =
+                wassup_chat_from_buffer(weechat_current_buffer());
+
+            if (current)
+                wassup_chat_request_presence(current);
+        }
+        else
+        {
+            wassup_chats_clear_presence(wassup_account);
+        }
+    }
 }
 
 static void
@@ -865,6 +880,44 @@ wassup_handle_event(struct json_object *obj, const char *event)
             else if (strcmp(state, "paused") != 0)
                 state = "off";
             wassup_chat_set_typing(chat, name, state);
+        }
+    }
+    else if (strcmp(event, "presence") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+        int unavailable = wassup_jbool(obj, "unavailable");
+        long long last_seen = wassup_jll(obj, "last_seen", 0);
+        struct t_wassup_chat *chat = wassup_chat_search(wassup_account, jid);
+        char text[64];
+
+        if (chat)
+        {
+            if (!unavailable)
+            {
+                snprintf(text, sizeof(text), "online");
+            }
+            else if (last_seen > 0)
+            {
+                time_t when = (time_t)last_seen;
+                time_t now = time(NULL);
+                struct tm tm_when, tm_now;
+
+                localtime_r(&when, &tm_when);
+                localtime_r(&now, &tm_now);
+                if (tm_when.tm_year == tm_now.tm_year &&
+                    tm_when.tm_yday == tm_now.tm_yday)
+                    snprintf(text, sizeof(text), "last seen %02d:%02d",
+                             tm_when.tm_hour, tm_when.tm_min);
+                else
+                    snprintf(text, sizeof(text), "last seen %04d-%02d-%02d",
+                             tm_when.tm_year + 1900, tm_when.tm_mon + 1,
+                             tm_when.tm_mday);
+            }
+            else
+            {
+                snprintf(text, sizeof(text), "offline");
+            }
+            wassup_chat_set_presence(chat, text);
         }
     }
     else if (strcmp(event, "error") == 0)

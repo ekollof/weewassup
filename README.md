@@ -15,8 +15,8 @@ receipts, contact/group names, initial history sync, local history, image /
 video / audio / document download, file upload, `/icat` previews with
 click-to-open, reactions, edits/deletes, view-once markers, group system
 messages (live and in history), mention rendering/highlights, read-only
-WhatsApp channels, and offline re-parsing are implemented. Typing uses
-WeeChat's built-in typing plugin; presence is not yet.
+WhatsApp channels, presence for focused direct chats, and offline re-parsing
+are implemented. Typing uses WeeChat's built-in typing plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -159,6 +159,10 @@ WhatsApp buffer is relayed back to WhatsApp. Both directions follow the typing
 plugin options: set `typing.look.enabled_nicks on` to see others typing and
 `typing.look.enabled_self on` to send your state. The typing plugin owns the
 expiry timers, so stale states disappear on their own.
+
+Focusing a direct chat also subscribes to that contact's presence. Online,
+offline and last-seen state appear in the buffer title. WhatsApp privacy
+settings can hide last seen; the title then only shows online or offline.
 
 ## Channels
 

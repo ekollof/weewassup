@@ -42,6 +42,10 @@ type App struct {
 	newsletterGen    int
 	newsletterQueued map[string]bool
 
+	presenceMu   sync.Mutex
+	presenceChat map[string]string
+	presenceAt   map[string]time.Time
+
 	container *sqlstore.Container
 	cli       *whatsmeow.Client
 	cliMu     sync.Mutex // serializes connect / pair / logout
@@ -83,6 +87,8 @@ func NewApp(socketPath, stateDir string, mock bool) (*App, error) {
 		groupBusy:          make(map[string]bool),
 		syncWait:           make(map[string]chan struct{}),
 		newsletterQueued:   make(map[string]bool),
+		presenceChat:       make(map[string]string),
+		presenceAt:         make(map[string]time.Time),
 		closed:             make(chan struct{}),
 	}
 	if mock {
@@ -257,6 +263,9 @@ func (a *App) setState(state, me, reason string) {
 	}
 	a.mu.Unlock()
 	a.hub.broadcast(eventStatus{Event: "status", State: state, Me: me, Reason: reason})
+	if state != "connected" {
+		a.resetPresence()
+	}
 }
 
 func (a *App) handle(c *wsClient, req request) {
@@ -315,6 +324,8 @@ func (a *App) handle(c *wsClient, req request) {
 		err = a.Read(ctx, req.Chat, req.MessageID, req.Sender, req.TS)
 	case "typing":
 		err = a.SendTyping(ctx, req.Chat, req.State)
+	case "presence":
+		a.SubscribePresence(ctx, req.Chat)
 	case "version":
 		resp.Version = version
 	case "names":
