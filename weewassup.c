@@ -1792,10 +1792,17 @@ weechat_plugin_end(struct t_weechat_plugin *plugin)
     (void)plugin;
 
     wassup_unloading = 1;
+    weechat_key_unbind("mouse", "@chat(weewassup.*):button1");
     if (wassup_message_timer)
+    {
         weechat_unhook(wassup_message_timer);
+        wassup_message_timer = NULL;
+    }
     if (wassup_pending_messages)
+    {
         json_object_put(wassup_pending_messages);
+        wassup_pending_messages = NULL;
+    }
     wassup_preview_shutdown();
     if (wassup_account)
     {
