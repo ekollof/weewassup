@@ -533,6 +533,20 @@ func (s *Store) SetMessageTextForce(chat, id, text string) error {
 	return err
 }
 
+// SetMessageEdit replaces both the display text and the raw protobuf so a
+// later reparse does not revert the edit to the original content.
+func (s *Store) SetMessageEdit(chat, id, text string, raw []byte) error {
+	if text == "" || text == unsupportedMessageText {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`
+UPDATE messages SET text = ?, raw_message = ? WHERE chat = ? AND id = ?`,
+		text, raw, chat, id)
+	return err
+}
+
 // MarkDeleted turns a revoked message into a tombstone.
 func (s *Store) MarkDeleted(chat, id string) error {
 	if chat == "" || id == "" {

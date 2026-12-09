@@ -70,6 +70,30 @@ func TestMarkDeleted(t *testing.T) {
 	}
 }
 
+func TestSetMessageEdit(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if _, err := s.InsertMessage(Message{
+		Chat: "c", ID: "m1", Sender: "s", SenderName: "s", TS: 1,
+		Text: "before", Raw: []byte{1, 2, 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMessageEdit("c", "m1", "after", []byte{4, 5}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.RawMessages("c", 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("RawMessages() = %+v, %v", rows, err)
+	}
+	if rows[0].Text != "after" || string(rows[0].Raw) != string([]byte{4, 5}) {
+		t.Fatalf("edited row = %+v", rows[0])
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

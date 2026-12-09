@@ -358,7 +358,7 @@ func (a *App) applyEdit(evt *events.Message) {
 		return
 	}
 	chat := evt.Info.Chat.String()
-	if err := a.store.SetMessageTextForce(chat, evt.Info.ID, text); err != nil {
+	if err := a.store.SetMessageEdit(chat, evt.Info.ID, text, marshalRaw(evt.Message)); err != nil {
 		log.Printf("edit message %s/%s: %v", chat, evt.Info.ID, err)
 		return
 	}
