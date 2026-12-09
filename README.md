@@ -177,8 +177,8 @@ automatic on-demand resync (up to 100 messages), so sender names repair without
 a manual `/cwassup resync`.
 
 LID chats are resolved through whatsmeow's LID↔phone map and the contact
-store, so `123456789012345@lid` shows as `Example Name`. Unmapped LIDs keep the LID
-until WhatsApp sends a mapping; `/cwassup names` retries the lookup. LID
+store, so `123456789012345@lid` shows as `Example Name`. Unmapped LIDs keep
+the LID until WhatsApp sends a mapping; `/cwassup names` retries the lookup. LID
 message prefixes are rewritten in place when a mapping is found, so existing
 buffers do not need a history reload. Business accounts use the verified name
 from `GetUserInfo` / `WebMessageInfo.VerifiedBizName` when the contact store
