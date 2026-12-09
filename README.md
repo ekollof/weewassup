@@ -12,9 +12,9 @@ maintainable.
 
 **Status:** text + media. Pairing (QR and phone code), live messages, sending,
 receipts, contact/group names, initial history sync, local history, image /
-video / audio / document download, file upload, and `/icat` previews with
-click-to-open are implemented. Reactions, edits, typing and presence are not
-yet.
+video / audio / document download, file upload, `/icat` previews with
+click-to-open, reactions, edits/deletes and offline re-parsing are
+implemented. Typing and presence are not yet.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban

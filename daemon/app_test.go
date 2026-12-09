@@ -45,6 +45,31 @@ func TestReparseRawAlbum(t *testing.T) {
 	}
 }
 
+func TestMarkDeleted(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if _, err := s.InsertMessage(Message{
+		Chat: "c", ID: "m1", Sender: "s", SenderName: "s", TS: 1,
+		Text: "[image] secret", MediaKind: "image", MediaPath: "/tmp/x.jpg",
+		Raw: []byte{1, 2, 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkDeleted("c", "m1"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Messages("c", 10, 0)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Messages() = %+v, %v", got, err)
+	}
+	if got[0].Text != "[deleted]" || got[0].MediaKind != "" || got[0].MediaPath != "" {
+		t.Fatalf("deleted message = %+v", got[0])
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

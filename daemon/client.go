@@ -350,10 +350,50 @@ func (a *App) handleEvent(raw any) {
 	}
 }
 
+// applyEdit updates an existing message after an edit event.
+func (a *App) applyEdit(evt *events.Message) {
+	text := extractText(evt.Message)
+	if text == "" || text == unsupportedMessageText {
+		return
+	}
+	chat := evt.Info.Chat.String()
+	if err := a.store.SetMessageTextForce(chat, evt.Info.ID, text); err != nil {
+		log.Printf("edit message %s/%s: %v", chat, evt.Info.ID, err)
+		return
+	}
+	a.hub.broadcast(eventMessageChanged{
+		Event: "message_changed", Chat: chat, ID: evt.Info.ID, Kind: "edit",
+	})
+}
+
+// applyDelete marks a revoked message as deleted.
+func (a *App) applyDelete(chat, id string) {
+	if chat == "" || id == "" {
+		return
+	}
+	if err := a.store.MarkDeleted(chat, id); err != nil {
+		log.Printf("delete message %s/%s: %v", chat, id, err)
+		return
+	}
+	a.hub.broadcast(eventMessageChanged{
+		Event: "message_changed", Chat: chat, ID: id, Kind: "delete",
+	})
+}
+
 func (a *App) onMessage(evt *events.Message) {
 	info := evt.Info
-	if evt.IsEdit || !supportedChat(info.Chat) {
+	if !supportedChat(info.Chat) {
 		return
+	}
+	if evt.IsEdit {
+		a.applyEdit(evt)
+		return
+	}
+	if pm := evt.Message.GetProtocolMessage(); pm != nil {
+		if pm.GetType() == waE2E.ProtocolMessage_REVOKE {
+			a.applyDelete(info.Chat.String(), pm.GetKey().GetID())
+			return
+		}
 	}
 	if a.handleReaction(evt) {
 		return

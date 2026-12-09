@@ -533,6 +533,21 @@ func (s *Store) SetMessageTextForce(chat, id, text string) error {
 	return err
 }
 
+// MarkDeleted turns a revoked message into a tombstone.
+func (s *Store) MarkDeleted(chat, id string) error {
+	if chat == "" || id == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`
+UPDATE messages
+SET text = '[deleted]', media_kind = '', media_path = '', media_mime = '',
+    media_name = '', media_size = 0, raw_message = NULL
+WHERE chat = ? AND id = ?`, chat, id)
+	return err
+}
+
 // SetMedia records a downloaded file for an existing message.
 func (s *Store) SetMedia(chat, id, path, mime string, size int64, kind, name string) error {
 	s.mu.Lock()

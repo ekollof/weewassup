@@ -818,6 +818,27 @@ wassup_handle_event(struct json_object *obj, const char *event)
             }
         }
     }
+    else if (strcmp(event, "message_changed") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+        const char *kind = wassup_jstr(obj, "kind");
+        struct t_wassup_chat *chat = wassup_chat_search(wassup_account, jid);
+
+        if (chat)
+        {
+            chat->history_loaded = 0;
+            chat->history_pending = 0;
+            if (chat->buffer && weechat_current_buffer() == chat->buffer)
+            {
+                weechat_buffer_clear(chat->buffer);
+                wassup_chat_request_history(chat, 0);
+            }
+            if (kind)
+                wassup_printf("%smessage %s in %s", weechat_prefix("network"),
+                              strcmp(kind, "delete") == 0 ? "deleted" : "edited",
+                              (chat->name && chat->name[0]) ? chat->name : chat->jid);
+        }
+    }
     else if (strcmp(event, "error") == 0)
     {
         wassup_error("%s", wassup_jstr(obj, "message"));

@@ -80,6 +80,13 @@ type eventError struct {
 	Message string `json:"message"`
 }
 
+type eventMessageChanged struct {
+	Event string `json:"event"`
+	Chat  string `json:"chat"`
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+}
+
 type eventSync struct {
 	Event    string `json:"event"`
 	Chats    int    `json:"chats"`
