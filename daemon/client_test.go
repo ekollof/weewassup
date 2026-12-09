@@ -74,6 +74,13 @@ func TestExtractText(t *testing.T) {
 		{"protocol", &waE2E.Message{
 			ProtocolMessage: &waE2E.ProtocolMessage{},
 		}, ""},
+		{"view once image", &waE2E.Message{
+			ViewOnceMessageV2: &waE2E.FutureProofMessage{
+				Message: &waE2E.Message{
+					ImageMessage: &waE2E.ImageMessage{},
+				},
+			},
+		}, "[image]"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,6 +88,42 @@ func TestExtractText(t *testing.T) {
 				t.Fatalf("extractText() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestViewOnceText(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", "[view once]"},
+		{"[image]", "[view once image]"},
+		{"[video] look", "[view once] [video] look"},
+		{"secret", "[view once] secret"},
+	}
+	for _, tc := range cases {
+		if got := viewOnceText(tc.in); got != tc.want {
+			t.Fatalf("viewOnceText(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestHistoryStubText(t *testing.T) {
+	cases := []struct {
+		kind   string
+		params []string
+		want   string
+	}{
+		{"GROUP_CREATE", nil, "group created"},
+		{"GROUP_CHANGE_SUBJECT", []string{"New name"}, "group subject changed: New name"},
+		{"GROUP_PARTICIPANT_ADD", []string{"Alice", "Bob", "Carol", "Dave"}, "members added: Alice, Bob, Carol"},
+		{"GROUP_PARTICIPANT_LEAVE", nil, "member left"},
+		{"CALL_MISSED_VIDEO", nil, "missed video call"},
+		{"E2E_ENCRYPTED", nil, ""},
+		{"VERIFIED_TRANSITION", nil, ""},
+		{"SYNC_FAILED", nil, ""},
+	}
+	for _, tc := range cases {
+		if got := historyStubText(tc.kind, tc.params); got != tc.want {
+			t.Fatalf("historyStubText(%q) = %q, want %q", tc.kind, got, tc.want)
+		}
 	}
 }
 

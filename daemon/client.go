@@ -11,6 +11,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -380,6 +381,28 @@ func (a *App) applyDelete(chat, id string) {
 	})
 }
 
+type revokeTarget struct {
+	chat string
+	id   string
+}
+
+// stubParams resolves JIDs in history stub parameters to display names.
+func (a *App) stubParams(params []string) []string {
+	if len(params) == 0 {
+		return params
+	}
+	out := make([]string, len(params))
+	for i, param := range params {
+		out[i] = param
+		if jid, err := parseJID(param); err == nil {
+			if name := a.displayName(jid, ""); name != "" {
+				out[i] = name
+			}
+		}
+	}
+	return out
+}
+
 func (a *App) onMessage(evt *events.Message) {
 	info := evt.Info
 	if !supportedChat(info.Chat) {
@@ -398,7 +421,11 @@ func (a *App) onMessage(evt *events.Message) {
 	if a.handleReaction(evt) {
 		return
 	}
+	viewOnce := evt.IsViewOnce || isViewOnce(evt.RawMessage)
 	text := extractText(evt.Message)
+	if viewOnce {
+		text = viewOnceText(text)
+	}
 	if text == unsupportedMessageText {
 		log.Printf("unsupported incoming message: %s", unsupportedFields(evt.Message))
 	}
@@ -406,6 +433,9 @@ func (a *App) onMessage(evt *events.Message) {
 		return
 	}
 	media := mediaRefFromMessage(evt.Message)
+	if viewOnce {
+		media = nil
+	}
 	chat := info.Chat.String()
 	isGroup := info.IsGroup
 	if isGroup {
@@ -439,7 +469,9 @@ func (a *App) onMessage(evt *events.Message) {
 		IsGroup:    isGroup,
 		Raw:        marshalRaw(evt.RawMessage),
 	}
-	if m.Raw == nil {
+	if viewOnce {
+		m.Raw = nil
+	} else if m.Raw == nil {
 		m.Raw = marshalRaw(evt.Message)
 	}
 	if m.ChatName == chat {
@@ -503,6 +535,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 	var syncWaiters []chan struct{}
 	var batch []Message
 	var mediaDownloads []mediaDownloadJob
+	var revokes []revokeTarget
 	unsupportedTypes := make(map[string]int)
 	convs := evt.Data.GetConversations()
 	for _, conv := range convs {
@@ -537,7 +570,30 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				continue
 			}
 			a.ingestHistoryReactions(jid, wm)
+			if wm.GetMessageStubType() == waWeb.WebMessageInfo_REVOKE {
+				target := ""
+				if pm := wm.GetMessage().GetProtocolMessage(); pm != nil {
+					target = pm.GetKey().GetID()
+				}
+				if target == "" && len(wm.GetMessageStubParameters()) > 0 {
+					target = wm.GetMessageStubParameters()[0]
+				}
+				if target != "" {
+					revokes = append(revokes, revokeTarget{chat: chat, id: target})
+				}
+				continue
+			}
+			viewOnce := isViewOnce(wm.GetMessage())
 			text := extractText(wm.GetMessage())
+			if viewOnce {
+				text = viewOnceText(text)
+			}
+			isSystem := false
+			if text == "" {
+				text = historyStubText(wm.GetMessageStubType().String(),
+					a.stubParams(wm.GetMessageStubParameters()))
+				isSystem = text != ""
+			}
 			if text == unsupportedMessageText {
 				unsupportedTypes[unsupportedFields(wm.GetMessage())]++
 			}
@@ -556,7 +612,13 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				continue
 			}
 			media := mediaRefFromMessage(wm.GetMessage())
+			if viewOnce {
+				media = nil
+			}
 			raw := marshalRaw(wm.GetMessage())
+			if viewOnce || isSystem {
+				raw = nil
+			}
 			var mediaKind, mediaMIME, mediaName string
 			var mediaSize int64
 			if media != nil {
@@ -585,6 +647,9 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				if sj, err := parseJID(sender); err == nil {
 					senderName = a.displayName(sj, "")
 				}
+			}
+			if isSystem {
+				senderName = "system"
 			}
 			if waiter != nil && media != nil && key.GetID() != "" {
 				mediaDownloads = append(mediaDownloads, mediaDownloadJob{
@@ -620,6 +685,11 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 	if err != nil {
 		log.Printf("history insert: %v", err)
 		return
+	}
+	for _, r := range revokes {
+		if err := a.store.MarkDeleted(r.chat, r.id); err != nil {
+			log.Printf("history revoke %s/%s: %v", r.chat, r.id, err)
+		}
 	}
 	if len(unsupportedTypes) > 0 {
 		log.Printf("unsupported message types in history: %v", unsupportedTypes)
@@ -1139,6 +1209,92 @@ func moneyText(m *waE2E.Money) string {
 		return fmt.Sprintf("%.2f", amount)
 	}
 	return fmt.Sprintf("%.2f %s", amount, m.GetCurrencyCode())
+}
+
+func isViewOnce(msg *waE2E.Message) bool {
+	if msg == nil {
+		return false
+	}
+	return msg.GetViewOnceMessage().GetMessage() != nil ||
+		msg.GetViewOnceMessageV2().GetMessage() != nil ||
+		msg.GetViewOnceMessageV2Extension().GetMessage() != nil
+}
+
+func viewOnceText(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "[view once]"
+	}
+	if strings.HasPrefix(text, "[") && strings.HasSuffix(text, "]") {
+		return "[view once " + text[1:]
+	}
+	return "[view once] " + text
+}
+
+func historyStubText(kind string, params []string) string {
+	suffix := ""
+	if len(params) > 0 {
+		shown := params
+		if len(shown) > 3 {
+			shown = shown[:3]
+		}
+		suffix = ": " + strings.Join(shown, ", ")
+	}
+	switch kind {
+	case "GROUP_CREATE", "GENERAL_CHAT_CREATE", "COMMUNITY_CREATE":
+		return "group created" + suffix
+	case "GROUP_CHANGE_SUBJECT", "COMMUNITY_PARENT_GROUP_SUBJECT_CHANGED":
+		return "group subject changed" + suffix
+	case "GROUP_CHANGE_ICON":
+		return "group icon changed"
+	case "GROUP_CHANGE_DESCRIPTION", "COMMUNITY_CHANGE_DESCRIPTION":
+		return "group description changed"
+	case "GROUP_CHANGE_INVITE_LINK":
+		return "group invite link changed"
+	case "GROUP_CHANGE_RESTRICT", "GROUP_CHANGE_ANNOUNCE",
+		"GROUP_CHANGE_NO_FREQUENTLY_FORWARDED", "GROUP_CHANGE_RECENT_HISTORY_SHARING",
+		"GROUP_MEMBER_SHARE_GROUP_HISTORY_MODE":
+		return "group settings changed" + suffix
+	case "GROUP_PARTICIPANT_ADD", "GROUP_PARTICIPANT_INVITE",
+		"GROUP_PARTICIPANT_ADD_REQUEST_JOIN", "GROUP_PARTICIPANT_ACCEPT",
+		"GROUP_V4_ADD_INVITE_SENT", "CAG_INVITE_AUTO_ADD", "CAG_INVITE_AUTO_JOINED":
+		return "members added" + suffix
+	case "GROUP_PARTICIPANT_REMOVE":
+		return "members removed" + suffix
+	case "GROUP_PARTICIPANT_PROMOTE", "COMMUNITY_PARTICIPANT_PROMOTE":
+		return "members promoted" + suffix
+	case "GROUP_PARTICIPANT_DEMOTE", "COMMUNITY_PARTICIPANT_DEMOTE":
+		return "members demoted" + suffix
+	case "GROUP_PARTICIPANT_LEAVE":
+		return "member left" + suffix
+	case "GROUP_PARTICIPANT_CHANGE_NUMBER", "CHANGE_NUMBER", "CHANGE_LID":
+		return "member changed number" + suffix
+	case "GROUP_DELETE", "COMMUNITY_PARENT_GROUP_DELETED":
+		return "group deleted"
+	case "GROUP_DEACTIVATED", "COMMUNITY_DEACTIVATE_SIBLING_GROUP":
+		return "group deactivated"
+	case "EPHEMERAL_SETTING", "DISAPPEARING_MODE", "CHANGE_EPHEMERAL_SETTING":
+		return "disappearing messages changed" + suffix
+	case "CALL_MISSED_VOICE":
+		return "missed voice call"
+	case "CALL_MISSED_VIDEO":
+		return "missed video call"
+	case "CALL_MISSED_GROUP_VOICE":
+		return "missed group voice call"
+	case "CALL_MISSED_GROUP_VIDEO":
+		return "missed group video call"
+	case "BROADCAST_CREATE":
+		return "broadcast list created"
+	case "BROADCAST_ADD":
+		return "added to broadcast list" + suffix
+	case "BROADCAST_REMOVE":
+		return "removed from broadcast list" + suffix
+	case "PINNED_MESSAGE_IN_CHAT":
+		return "message pinned" + suffix
+	case "BUSINESS_CHANGE_NAME", "BIZ_NAME_CHANGE":
+		return "business name changed" + suffix
+	}
+	return ""
 }
 
 // fallbackMessageLabel names the first non-wrapper field still set on a

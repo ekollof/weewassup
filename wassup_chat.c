@@ -658,6 +658,7 @@ wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
     const char *color;
     const char *reset;
     int focused;
+    int is_system;
 
     if (!chat || !text)
         return;
@@ -678,6 +679,9 @@ wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
         color = wassup_color_option(wassup_config.look_color_self, "green");
     else
         color = wassup_color_option(wassup_config.look_color_nick, "cyan");
+    is_system = !from_me && sender_name && strcmp(sender_name, "system") == 0;
+    if (is_system)
+        color = weechat_color("darkgray");
     reset = weechat_color("reset");
 
     tags[0] = '\0';
@@ -685,6 +689,10 @@ wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
     {
         snprintf(tags, sizeof(tags),
                  "no_highlight,no_notify,logger_backlog,wassup_history");
+    }
+    else if (is_system)
+    {
+        snprintf(tags, sizeof(tags), "no_highlight,no_notify,wassup_system");
     }
     else if (from_me)
     {
