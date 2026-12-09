@@ -413,6 +413,9 @@ func (a *App) handle(c *wsClient, req request) {
 	case "forget":
 		resp.Chat = req.Chat
 		err = a.ForgetChat(ctx, req.Chat)
+	case "clear":
+		resp.Chat = req.Chat
+		err = a.ClearLocalChat(ctx, req.Chat)
 	case "version":
 		resp.Version = version
 	case "names":

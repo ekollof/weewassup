@@ -138,6 +138,7 @@ Logout / unlink:
 | `/cwassup archive` | Archive the current chat |
 | `/cwassup unarchive` | Unarchive the current chat |
 | `/cwassup forget [<name\|jid>] -yes` | Remove a chat and its media from local history only |
+| `/cwassup clear -yes` | Clear local messages but keep the chat and its buffer |
 | `/cwassup send <text>` | Send text to the current chat |
 | `/cwassup reply [<text>]` | Reply to the latest incoming message, or pick a target when no text is given |
 | `/cwassup reply -cancel` | Cancel a pending reply target |
@@ -246,7 +247,9 @@ during the next app-state sync. Chats cleared on the phone keep their buffer
 but lose all messages. For chats deleted before this sync handling existed,
 use `/cwassup forget -yes` in the buffer, or
 `/cwassup forget <name|jid> -yes` from anywhere. `forget` only removes local
-history; it does not delete anything on WhatsApp.
+history; it does not delete anything on WhatsApp. `/cwassup clear -yes` clears
+messages, reactions and downloaded media but keeps the chat row and buffer,
+mirroring a local “clear chat”.
 
 ## Channels
 

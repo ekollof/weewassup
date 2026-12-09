@@ -35,6 +35,23 @@ func (a *App) clearChat(jid types.JID) {
 	a.hub.broadcast(eventChatCleared{Event: "chat_cleared", Chat: chat})
 }
 
+// ClearLocalChat removes stored messages and media while keeping the chat.
+func (a *App) ClearLocalChat(ctx context.Context, chat string) error {
+	jid, err := parseJID(chat)
+	if err != nil {
+		return err
+	}
+	if err := a.store.ClearChat(jid.String()); err != nil {
+		return err
+	}
+	if a.stateDir != "" {
+		_ = os.RemoveAll(filepath.Join(a.stateDir, "media",
+			safeComponent(jid.String())))
+	}
+	a.hub.broadcast(eventChatCleared{Event: "chat_cleared", Chat: jid.String()})
+	return nil
+}
+
 // ForgetChat removes a chat from local history without touching the phone.
 func (a *App) ForgetChat(ctx context.Context, chat string) error {
 	jid, err := parseJID(chat)

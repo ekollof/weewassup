@@ -1858,6 +1858,17 @@ wassup_handle_response(struct json_object *obj)
                                                            : chat->jid)
                            : (jid ? jid : "group"));
     }
+    else if (strcmp(cmd, "clear") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+        struct t_wassup_chat *chat = wassup_chat_search(wassup_account, jid);
+
+        wassup_printf("%scleared local history for %s",
+                      weechat_prefix("network"),
+                      chat ? ((chat->name && chat->name[0]) ? chat->name
+                                                           : chat->jid)
+                           : (jid ? jid : "chat"));
+    }
     else if (strcmp(cmd, "forget") == 0)
     {
         const char *jid = wassup_jstr(obj, "chat");
@@ -2516,6 +2527,7 @@ wassup_cmd_help(void)
     wassup_printf("  archive              Archive the current chat");
     wassup_printf("  unarchive            Unarchive the current chat");
     wassup_printf("  forget -yes          Remove local history (phone unchanged)");
+    wassup_printf("  clear -yes           Clear local messages but keep the chat");
     wassup_printf("  send <text>          Send text to the current chat");
     wassup_printf("  reply <text>         Reply to the latest incoming message");
     wassup_printf("  edit                 Pick one of your messages and edit its text");
@@ -3224,6 +3236,28 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                                        json_object_new_string(chat->jid));
                 json_object_object_add(request, "text",
                                        json_object_new_string(argv[2]));
+                wassup_request_send(wassup_account, request);
+            }
+        }
+    }
+    else if (weechat_strcasecmp(cmd, "clear") == 0)
+    {
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+        }
+        else if (argc < 3 || weechat_strcasecmp(argv[2], "-yes") != 0)
+        {
+            wassup_error("usage: /cwassup clear -yes");
+        }
+        else
+        {
+            request = wassup_request_new(wassup_account, "clear");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
                 wassup_request_send(wassup_account, request);
             }
         }
@@ -4024,7 +4058,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|contacts|syncstate|open|"
-        "history|more [count]|search [-all] <text>|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
+        "history|more [count]|search [-all] <text>|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|clear|"
         "send|reply <text>|edit|forward|download|pin|unpin|info|export|delete|react [emoji] [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
@@ -4055,6 +4089,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "archive:      Archive the current chat\n"
         "unarchive:    Unarchive the current chat\n"
         "forget -yes:  Remove this chat and its media from local history only\n"
+        "clear -yes:   Clear local messages but keep the chat\n"
         "send:         Send text to the current chat\n"
         "reply:        Reply to the latest incoming message\n"
         "edit:         Pick one of your text messages and edit it\n"
@@ -4076,7 +4111,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|contacts|syncstate|open|"
-        "history|more|search|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
+        "history|more|search|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|clear|"
         "send|reply|edit|forward|download|pin|unpin|info|export|delete|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 

@@ -725,6 +725,34 @@ func TestReceiptStatus(t *testing.T) {
 	}
 }
 
+func TestClearLocalChat(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	chat := "a@s.whatsapp.net"
+	if err := s.UpsertChat(Chat{JID: chat, Name: "Alice", Kind: "dm"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(Message{
+		Chat: chat, ID: "m1", TS: 1, Text: "hello",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{mock: true, store: s, hub: newHub(), stateDir: t.TempDir()}
+	if err := a.ClearLocalChat(context.Background(), chat); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages(chat, 10, 0)
+	if err != nil || len(msgs) != 0 {
+		t.Fatalf("messages after clear = %+v, %v", msgs, err)
+	}
+	if c, err := s.Chat(chat); err != nil || c.JID != chat {
+		t.Fatalf("chat after clear = %+v, %v", c, err)
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {
