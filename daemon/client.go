@@ -385,6 +385,8 @@ func (a *App) handleEvent(raw any) {
 		a.onChatPresence(evt)
 	case *events.Presence:
 		a.onPresence(evt)
+	case *events.DeleteChat, *events.ClearChat:
+		a.handleChatState(evt)
 	case *events.NewsletterLiveUpdate:
 		go a.handleNewsletterUpdate(evt)
 	case *events.UndecryptableMessage:

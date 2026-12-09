@@ -121,6 +121,7 @@ Logout / unlink:
 | `/cwassup promote <phone\|jid> [...]` | Make members group admins |
 | `/cwassup demote <phone\|jid> [...]` | Remove admin rights from members |
 | `/cwassup leave -yes` | Leave the current group |
+| `/cwassup forget [<name\|jid>] -yes` | Remove a chat and its media from local history only |
 | `/cwassup send <text>` | Send text to the current chat |
 | `/cwassup react <emoji> [id]` | React to a message, defaulting to the latest message in the current chat |
 | `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |
@@ -177,6 +178,13 @@ buffer to use it. In a group buffer, `/cwassup add`, `remove`, `promote` and
 `demote` take one or more phone numbers or JIDs, and `/cwassup leave -yes`
 leaves the group. Phone numbers may be entered with spaces or a leading `+`.
 Changes made from the phone still appear as grey system lines.
+
+Deleting a chat on the phone removes its messages, media and WeeChat buffer
+during the next app-state sync. Chats cleared on the phone keep their buffer
+but lose all messages. For chats deleted before this sync handling existed,
+use `/cwassup forget -yes` in the buffer, or
+`/cwassup forget <name|jid> -yes` from anywhere. `forget` only removes local
+history; it does not delete anything on WhatsApp.
 
 ## Channels
 

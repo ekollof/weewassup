@@ -334,6 +334,9 @@ func (a *App) handle(c *wsClient, req request) {
 	case "leave":
 		resp.Chat = req.Chat
 		err = a.LeaveGroup(ctx, req.Chat)
+	case "forget":
+		resp.Chat = req.Chat
+		err = a.ForgetChat(ctx, req.Chat)
 	case "version":
 		resp.Version = version
 	case "names":

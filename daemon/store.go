@@ -343,6 +343,52 @@ FROM chats WHERE jid = ?`, jid).
 	return c, err
 }
 
+// DeleteChat removes all messages, reactions and the chat row.
+func (s *Store) DeleteChat(jid string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, query := range []string{
+		`DELETE FROM reactions WHERE chat = ?`,
+		`DELETE FROM messages WHERE chat = ?`,
+		`DELETE FROM chats WHERE jid = ?`,
+	} {
+		if _, err := tx.Exec(query, jid); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ClearChat removes messages but keeps the chat row with no unread messages.
+func (s *Store) ClearChat(jid string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, query := range []string{
+		`DELETE FROM reactions WHERE chat = ?`,
+		`DELETE FROM messages WHERE chat = ?`,
+	} {
+		if _, err := tx.Exec(query, jid); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	if _, err := tx.Exec(`
+UPDATE chats SET unread = 0, last_ts = 0 WHERE jid = ?`, jid); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) SetChatName(jid, name string) error {
 	if name == "" {
 		return nil

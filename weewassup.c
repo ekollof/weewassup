@@ -739,6 +739,13 @@ wassup_handle_response(struct json_object *obj)
                                                            : chat->jid)
                            : (jid ? jid : "group"));
     }
+    else if (strcmp(cmd, "forget") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+
+        wassup_printf("%sforgot local history for %s",
+                      weechat_prefix("network"), jid ? jid : "chat");
+    }
     else if (strcmp(cmd, "version") == 0)
     {
         const char *version = wassup_jstr(obj, "version");
@@ -952,6 +959,17 @@ wassup_handle_event(struct json_object *obj, const char *event)
             }
             wassup_chat_set_presence(chat, text);
         }
+    }
+    else if (strcmp(event, "chat_deleted") == 0)
+    {
+        wassup_chat_forget(wassup_account, wassup_jstr(obj, "chat"));
+    }
+    else if (strcmp(event, "chat_cleared") == 0)
+    {
+        struct t_wassup_chat *chat =
+            wassup_chat_search(wassup_account, wassup_jstr(obj, "chat"));
+
+        wassup_chat_clear(chat);
     }
     else if (strcmp(event, "error") == 0)
     {
@@ -1293,6 +1311,7 @@ wassup_cmd_help(void)
     wassup_printf("  demote <phone|jid> [more...]");
     wassup_printf("                       Remove admin rights from members");
     wassup_printf("  leave -yes           Leave the current group");
+    wassup_printf("  forget -yes          Remove local history (phone unchanged)");
     wassup_printf("  send <text>          Send text to the current chat");
     wassup_printf("  react <emoji> [id]   React to a message (default: latest)");
     wassup_printf("  unreact [id]         Remove your reaction");
@@ -1641,6 +1660,63 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             {
                 json_object_object_add(request, "chat",
                                        json_object_new_string(chat->jid));
+                wassup_request_send(wassup_account, request);
+            }
+        }
+    }
+    else if (weechat_strcasecmp(cmd, "forget") == 0)
+    {
+        char needle[256] = "";
+        char jid[256] = "";
+        size_t used = 0;
+        int i;
+
+        if (argc < 3 || weechat_strcasecmp(argv[argc - 1], "-yes") != 0)
+        {
+            wassup_error("usage: /cwassup forget -yes or "
+                         "/cwassup forget <name|jid> -yes");
+        }
+        else if (argc == 3)
+        {
+            chat = wassup_command_chat(buffer);
+            if (!chat)
+            {
+                wassup_error("run this in a WhatsApp chat buffer, or name "
+                             "the chat: /cwassup forget <name|jid> -yes");
+            }
+            else
+            {
+                snprintf(jid, sizeof(jid), "%s", chat->jid);
+            }
+        }
+        else
+        {
+            for (i = 2; i < argc - 1 && used + 1 < sizeof(needle); i++)
+            {
+                int written = snprintf(needle + used, sizeof(needle) - used,
+                                       "%s%s", i > 2 ? " " : "", argv[i]);
+                if (written < 0)
+                    break;
+                used += (size_t)written;
+            }
+            needle[sizeof(needle) - 1] = '\0';
+            chat = wassup_find_chat(needle);
+            if (!chat)
+            {
+                wassup_error("no chat matching '%s'", needle);
+            }
+            else
+            {
+                snprintf(jid, sizeof(jid), "%s", chat->jid);
+            }
+        }
+        if (jid[0])
+        {
+            request = wassup_request_new(wassup_account, "forget");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(jid));
                 wassup_request_send(wassup_account, request);
             }
         }
@@ -2009,7 +2085,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|resync|reparse|create|add|remove|promote|demote|leave|"
+        "history|resync|reparse|create|add|remove|promote|demote|leave|forget|"
         "send|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
@@ -2029,6 +2105,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "promote:      Make members group admins\n"
         "demote:       Remove admin rights from members\n"
         "leave -yes:   Leave the current group\n"
+        "forget -yes:  Remove this chat and its media from local history only\n"
         "send:         Send text to the current chat\n"
         "react:        React to a message (default: latest)\n"
         "unreact:      Remove your reaction (default: latest)\n"
@@ -2041,7 +2118,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|resync|reparse|create|add|remove|promote|demote|leave|"
+        "history|resync|reparse|create|add|remove|promote|demote|leave|forget|"
         "send|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 

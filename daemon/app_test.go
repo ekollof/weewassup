@@ -186,6 +186,39 @@ func TestRecordGroupChanges(t *testing.T) {
 	}
 }
 
+func TestDeleteAndClearChat(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if err := s.UpsertChat(Chat{JID: "c", Name: "Chat", Kind: "dm", Unread: 2, LastTS: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(Message{
+		Chat: "c", ID: "m1", Sender: "s", SenderName: "s", TS: 10, Text: "hello",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearChat("c"); err != nil {
+		t.Fatal(err)
+	}
+	if msgs, err := s.Messages("c", 10, 0); err != nil || len(msgs) != 0 {
+		t.Fatalf("ClearChat left messages: %+v, %v", msgs, err)
+	}
+	chat, err := s.Chat("c")
+	if err != nil || chat.JID != "c" || chat.Unread != 0 {
+		t.Fatalf("ClearChat chat = %+v, %v", chat, err)
+	}
+	if err := s.DeleteChat("c"); err != nil {
+		t.Fatal(err)
+	}
+	chat, err = s.Chat("c")
+	if err != nil || chat.JID != "" {
+		t.Fatalf("DeleteChat chat = %+v, %v", chat, err)
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

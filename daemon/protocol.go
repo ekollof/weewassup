@@ -106,6 +106,16 @@ type eventPresence struct {
 	LastSeen    int64  `json:"last_seen,omitempty"`
 }
 
+type eventChatDeleted struct {
+	Event string `json:"event"`
+	Chat  string `json:"chat"`
+}
+
+type eventChatCleared struct {
+	Event string `json:"event"`
+	Chat  string `json:"chat"`
+}
+
 type eventSync struct {
 	Event    string `json:"event"`
 	Chats    int    `json:"chats"`

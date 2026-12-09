@@ -462,6 +462,64 @@ wassup_chats_clear_presence(struct t_wassup_account *account)
 }
 
 void
+wassup_chat_forget(struct t_wassup_account *account, const char *jid)
+{
+    struct t_wassup_chat *chat;
+
+    if (!account || !jid)
+        return;
+    chat = wassup_chat_search(account, jid);
+    if (!chat)
+        return;
+    if (chat->buffer)
+    {
+        wassup_chat_reset_typing(chat);
+        weechat_buffer_close(chat->buffer);
+        chat->buffer = NULL;
+    }
+    wassup_chat_stop_history(chat);
+    if (chat->prev_chat)
+        chat->prev_chat->next_chat = chat->next_chat;
+    else
+        account->chats = chat->next_chat;
+    if (chat->next_chat)
+        chat->next_chat->prev_chat = chat->prev_chat;
+    free(chat->jid);
+    free(chat->name);
+    free(chat->kind);
+    free(chat->last_in_id);
+    free(chat->last_in_sender);
+    free(chat->presence);
+    free(chat);
+}
+
+void
+wassup_chat_clear(struct t_wassup_chat *chat)
+{
+    if (!chat)
+        return;
+    wassup_chat_stop_history(chat);
+    chat->history_loaded = 0;
+    chat->history_pending = 0;
+    chat->needs_sync = 0;
+    chat->resync_sent = 0;
+    chat->unread = 0;
+    chat->last_ts = 0;
+    chat->last_in_ts = 0;
+    free(chat->last_in_id);
+    chat->last_in_id = NULL;
+    free(chat->last_in_sender);
+    chat->last_in_sender = NULL;
+    if (chat->buffer)
+    {
+        weechat_buffer_clear(chat->buffer);
+        wassup_chat_set_title(chat);
+        if (weechat_current_buffer() == chat->buffer)
+            wassup_chat_request_history(chat, 0);
+    }
+}
+
+void
 wassup_chat_update(struct t_wassup_account *account, const char *jid,
                    const char *name, const char *kind, int unread,
                    long long last_ts)
