@@ -329,6 +329,12 @@ func (a *App) handle(c *wsClient, req request) {
 	case "forwardtargets":
 		resp.Chat = req.Chat
 		resp.Messages, err = a.ForwardTargets(req.Chat, req.Limit)
+	case "pintargets":
+		resp.Chat = req.Chat
+		resp.Messages, err = a.PinTargets(req.Chat, req.Limit)
+	case "pin", "unpin":
+		resp.Chat = req.Chat
+		err = a.PinMessage(ctx, req.Chat, req.MessageID, req.Cmd == "pin")
 	case "forward":
 		resp.Chat = req.Chat
 		err = a.ForwardMessage(ctx, req.Chat, req.Source, req.MessageID)

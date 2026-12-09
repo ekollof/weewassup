@@ -821,6 +821,28 @@ wassup_download_select_cb(const struct wassup_picker_entry *entry, void *data)
     wassup_printf("%sdownloading media...", weechat_prefix("network"));
 }
 
+static int wassup_pin_action;
+static char wassup_pin_chat[256];
+
+static void
+wassup_pin_select_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    struct json_object *request;
+
+    (void)data;
+    if (!entry || !entry->value[0] || !wassup_pin_chat[0])
+        return;
+    request = wassup_request_new(wassup_account,
+                                 wassup_pin_action ? "pin" : "unpin");
+    if (!request)
+        return;
+    json_object_object_add(request, "chat",
+                           json_object_new_string(wassup_pin_chat));
+    json_object_object_add(request, "message_id",
+                           json_object_new_string(entry->value));
+    wassup_request_send(wassup_account, request);
+}
+
 static void
 wassup_handle_response(struct json_object *obj)
 {
@@ -1238,6 +1260,11 @@ wassup_handle_response(struct json_object *obj)
                                                            : chat->jid)
                            : (jid ? jid : "chat"));
     }
+    else if (strcmp(cmd, "pin") == 0 || strcmp(cmd, "unpin") == 0)
+    {
+        wassup_printf("%s%s requested", weechat_prefix("network"),
+                      strcmp(cmd, "pin") == 0 ? "pin" : "unpin");
+    }
     else if (strcmp(cmd, "download") == 0)
     {
         wassup_printf("%smedia downloaded", weechat_prefix("network"));
@@ -1456,6 +1483,81 @@ wassup_handle_response(struct json_object *obj)
                                         count, &wassup_download_select_cb,
                                         NULL, NULL))
                     wassup_error("no media available for the download picker");
+                free(entries);
+            }
+        }
+    }
+    else if (strcmp(cmd, "pintargets") == 0)
+    {
+        struct json_object *messages = NULL;
+
+        if (json_object_object_get_ex(obj, "messages", &messages) &&
+            json_object_is_type(messages, json_type_array))
+        {
+            size_t i, size = json_object_array_length(messages);
+            const char *chat_jid = wassup_jstr(obj, "chat");
+
+            if (size == 0)
+            {
+                wassup_printf("%sno messages available",
+                              weechat_prefix("network"));
+            }
+            else
+            {
+                struct wassup_picker_entry *entries =
+                    calloc(size, sizeof(*entries));
+                size_t count = 0;
+
+                if (!entries)
+                {
+                    wassup_error("out of memory building pin picker");
+                    return;
+                }
+                snprintf(wassup_pin_chat, sizeof(wassup_pin_chat), "%s",
+                         chat_jid ? chat_jid : "");
+                for (i = size; i > 0 && count < 20; i--)
+                {
+                    struct json_object *m =
+                        json_object_array_get_idx(messages, i - 1);
+                    const char *id = wassup_jstr(m, "id");
+                    const char *sender_name = wassup_jstr(m, "sender_name");
+                    const char *text = wassup_jstr(m, "text");
+                    long long ts = wassup_jll(m, "ts", 0);
+                    int from_me = wassup_jbool(m, "from_me");
+                    struct wassup_picker_entry *entry = &entries[count];
+                    char when[32] = "";
+
+                    if (!id || !id[0] || !text || !text[0])
+                        continue;
+                    if (ts > 0)
+                    {
+                        time_t t = (time_t)ts;
+                        struct tm tm;
+
+                        localtime_r(&t, &tm);
+                        strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
+                    }
+                    snprintf(entry->label, sizeof(entry->label), "%s: %s",
+                             from_me ? "me"
+                                     : ((sender_name && sender_name[0])
+                                            ? sender_name : "unknown"),
+                             text);
+                    snprintf(entry->sublabel, sizeof(entry->sublabel), "%s",
+                             when);
+                    snprintf(entry->value, sizeof(entry->value), "%s", id);
+                    entry->selectable = 1;
+                    wassup_sanitize_text(entry->label);
+                    wassup_utf8_trim(entry->label);
+                    count++;
+                }
+                if (count == 0 ||
+                    !wassup_picker_open(wassup_pin_action ? "pin" : "unpin",
+                                        wassup_pin_action
+                                            ? "Pin a message"
+                                            : "Unpin a message",
+                                        entries, count,
+                                        &wassup_pin_select_cb, NULL, NULL))
+                    wassup_error("no messages available for the pin picker");
                 free(entries);
             }
         }
@@ -2185,6 +2287,7 @@ wassup_cmd_help(void)
     wassup_printf("  edit                 Pick one of your messages and edit its text");
     wassup_printf("  forward              Pick a message and a destination chat");
     wassup_printf("  download             Pick stored media and download it");
+    wassup_printf("  pin | unpin          Pin or unpin a message for everyone");
     wassup_printf("  delete               Pick one of your messages and revoke it");
     wassup_printf("  react <emoji> [id]   React to a message (default: latest)");
     wassup_printf("  unreact [id]         Remove your reaction");
@@ -2976,6 +3079,34 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             }
         }
     }
+    else if (weechat_strcasecmp(cmd, "pin") == 0 ||
+             weechat_strcasecmp(cmd, "unpin") == 0)
+    {
+        int pin = weechat_strcasecmp(cmd, "pin") == 0;
+
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+        }
+        else if (chat->kind && strcmp(chat->kind, "channel") == 0)
+        {
+            wassup_error("WhatsApp channels are read-only");
+        }
+        else
+        {
+            wassup_pin_action = pin;
+            request = wassup_request_new(wassup_account, "pintargets");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
+                json_object_object_add(request, "limit",
+                                       json_object_new_int(20));
+                wassup_request_send(wassup_account, request);
+            }
+        }
+    }
     else if (weechat_strcasecmp(cmd, "download") == 0)
     {
         chat = wassup_command_chat(buffer);
@@ -3417,7 +3548,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|syncstate|open|"
         "history|more [count]|search [-all] <text>|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
-        "send|reply <text>|edit|forward|download|delete|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
+        "send|reply <text>|edit|forward|download|pin|unpin|delete|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
         "disconnect:   Drop the websocket but keep the paired session\n"
@@ -3451,6 +3582,8 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "edit:         Pick one of your text messages and edit it\n"
         "forward:      Pick a message and a destination chat\n"
         "download:     Pick stored media and download it\n"
+        "pin:          Pin a message for everyone\n"
+        "unpin:        Unpin a message for everyone\n"
         "delete:       Pick one of your messages and revoke it\n"
         "react:        React to a message (default: latest)\n"
         "unreact:      Remove your reaction (default: latest)\n"
@@ -3464,7 +3597,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|syncstate|open|"
         "history|more|search|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
-        "send|reply|edit|forward|download|delete|react|unreact|upload|read|quit|debug|version|help",
+        "send|reply|edit|forward|download|pin|unpin|delete|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 
     weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);

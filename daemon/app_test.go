@@ -589,6 +589,35 @@ func TestMediaTargets(t *testing.T) {
 	}
 }
 
+func TestPinTargets(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	chat := "c@s.whatsapp.net"
+	for _, m := range []Message{
+		{Chat: chat, ID: "m1", TS: 1, Text: "hello"},
+		{Chat: chat, ID: "m2", TS: 2, Text: "[deleted]"},
+		{Chat: chat, ID: "m3", TS: 3, Text: "system", SenderName: "system"},
+	} {
+		if _, err := s.InsertMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{mock: true, store: s, hub: newHub()}
+	got, err := a.PinTargets(chat, 10)
+	if err != nil || len(got) != 1 || got[0].ID != "m1" {
+		t.Fatalf("PinTargets() = %+v, %v", got, err)
+	}
+	if err := a.PinMessage(context.Background(), chat, "m1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.PinMessage(context.Background(), chat, "missing", true); err == nil {
+		t.Fatal("pinned a missing message")
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

@@ -17,8 +17,8 @@ click-to-open, reactions, edits/deletes, view-once markers, group system
 messages (live and in history), group management, sending quoted replies and
 forwards, mention rendering/highlights, read-only WhatsApp channels, presence
 for focused direct chats, mute/archive sync, disappearing-message expiry,
-local history search, link preview titles, and offline re-parsing are
-implemented. Typing uses WeeChat's built-in typing plugin.
+local history search, link preview titles, message pinning, and offline
+re-parsing are implemented. Typing uses WeeChat's built-in typing plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -139,6 +139,8 @@ Logout / unlink:
 | `/cwassup edit` | Pick one of your text messages and edit it |
 | `/cwassup edit -cancel` | Cancel a pending edit |
 | `/cwassup forward` | Pick a text message and a destination chat |
+| `/cwassup pin` | Pick a message and pin it for everyone |
+| `/cwassup unpin` | Pick a message and unpin it for everyone |
 | `/cwassup delete` | Pick one of your messages and revoke it for everyone |
 | `/cwassup react <emoji> [id]` | React to a message, defaulting to the latest message in the current chat |
 | `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |
@@ -300,6 +302,11 @@ excluded from the picker. Forwarded messages display `[forwarded]` locally.
 `/cwassup delete` opens a picker of your last 20 sent messages. Selecting one
 asks for confirmation, then revokes it for everyone through WhatsApp. Deleted
 and expired messages are excluded from the picker.
+
+`/cwassup pin` and `/cwassup unpin` open a picker of recent messages and send
+WhatsApp's pin/unpin-for-everyone protocol message. Pin duration is whatever
+the official clients use for that chat; the plugin does not draw a separate
+pin marker locally.
 
 Messages carrying a link preview append a short `[link: title]` (or the
 description when no title exists) after the message text. Titles are collapsed
