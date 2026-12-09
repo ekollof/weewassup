@@ -391,6 +391,8 @@ func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
 	}
 	name := filepath.Base(path)
 	msg := buildMediaMessage(kind, mimeType, name, caption, upload, data)
+	expiration := a.chatExpiration(chat)
+	attachExpiration(msg, expiration)
 	resp, err := a.cli.SendMessage(ctx, jid, msg)
 	if err != nil {
 		return err
@@ -410,6 +412,7 @@ func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
 		MediaMIME:  mimeType,
 		MediaName:  name,
 		MediaSize:  int64(len(data)),
+		ExpiresAt:  expiresAt(resp.Timestamp.Unix(), expiration),
 		Raw:        marshalRaw(msg),
 	}
 	if m.ChatName == chat {

@@ -270,7 +270,17 @@ func (a *App) Send(ctx context.Context, chat, text string) error {
 	if a.cli == nil || !a.cli.IsLoggedIn() {
 		return errNotPaired
 	}
-	resp, err := a.cli.SendMessage(ctx, jid, &waE2E.Message{Conversation: proto.String(text)})
+	expiration := a.chatExpiration(chat)
+	msg := &waE2E.Message{Conversation: proto.String(text)}
+	if expiration > 0 {
+		msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String(text),
+			ContextInfo: &waE2E.ContextInfo{
+				Expiration: proto.Uint32(uint32(expiration)),
+			},
+		}}
+	}
+	resp, err := a.cli.SendMessage(ctx, jid, msg)
 	if err != nil {
 		return err
 	}
@@ -284,6 +294,8 @@ func (a *App) Send(ctx context.Context, chat, text string) error {
 		Text:       text,
 		FromMe:     true,
 		IsGroup:    jid.Server == types.GroupServer,
+		ExpiresAt:  expiresAt(resp.Timestamp.Unix(), expiration),
+		Raw:        marshalRaw(msg),
 	}
 	inserted, err := a.store.InsertMessage(m)
 	if err != nil {
@@ -378,6 +390,10 @@ func (a *App) Reply(ctx context.Context, chat, text, targetID, targetSender stri
 	if targetSender != "" {
 		ci.Participant = proto.String(targetSender)
 	}
+	expiration := a.chatExpiration(chat)
+	if expiration > 0 {
+		ci.Expiration = proto.Uint32(uint32(expiration))
+	}
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 		Text:        proto.String(text),
 		ContextInfo: ci,
@@ -396,6 +412,7 @@ func (a *App) Reply(ctx context.Context, chat, text, targetID, targetSender stri
 		Text:       a.messageText(msg),
 		FromMe:     true,
 		IsGroup:    jid.Server == types.GroupServer,
+		ExpiresAt:  expiresAt(resp.Timestamp.Unix(), expiration),
 		Raw:        marshalRaw(msg),
 	}
 	inserted, err := a.store.InsertMessage(m)
@@ -653,12 +670,15 @@ func (a *App) recordGroupChanges(evt *events.GroupInfo) {
 		}
 	}
 	if evt.Ephemeral != nil {
+		seconds := int64(0)
 		if evt.Ephemeral.IsEphemeral {
+			seconds = int64(evt.Ephemeral.DisappearingTimer)
 			add("ephemeral", "disappearing messages set to "+
 				formatTimer(evt.Ephemeral.DisappearingTimer))
 		} else {
 			add("ephemeral", "disappearing messages turned off")
 		}
+		a.applyChatExpiration(chat, seconds)
 	}
 	if evt.MembershipApprovalMode != nil {
 		if evt.MembershipApprovalMode.IsJoinApprovalRequired {
@@ -694,13 +714,18 @@ func (a *App) onMessage(evt *events.Message) {
 	if !supportedChat(info.Chat) {
 		return
 	}
+	chat := info.Chat.String()
 	if evt.IsEdit {
 		a.applyEdit(evt)
 		return
 	}
 	if pm := evt.Message.GetProtocolMessage(); pm != nil {
-		if pm.GetType() == waE2E.ProtocolMessage_REVOKE {
-			a.applyDelete(info.Chat.String(), pm.GetKey().GetID())
+		switch pm.GetType() {
+		case waE2E.ProtocolMessage_REVOKE:
+			a.applyDelete(chat, pm.GetKey().GetID())
+			return
+		case waE2E.ProtocolMessage_EPHEMERAL_SETTING:
+			a.applyEphemeralSetting(chat, int64(pm.GetEphemeralExpiration()))
 			return
 		}
 	}
@@ -723,7 +748,10 @@ func (a *App) onMessage(evt *events.Message) {
 	if viewOnce {
 		media = nil
 	}
-	chat := info.Chat.String()
+	expiration := messageExpiration(evt.Message)
+	if expiration > 0 {
+		a.applyChatExpiration(chat, expiration)
+	}
 	isGroup := info.IsGroup
 	if isGroup {
 		a.ensureGroup(chat)
@@ -759,6 +787,7 @@ func (a *App) onMessage(evt *events.Message) {
 		FromMe:     info.IsFromMe,
 		IsGroup:    isGroup,
 		MentionsMe: mentionsMe,
+		ExpiresAt:  expiresAt(info.Timestamp.Unix(), expiration),
 		Raw:        marshalRaw(evt.RawMessage),
 	}
 	if viewOnce {
@@ -856,6 +885,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 		}
 		isGroup := jid.Server == types.GroupServer
 		kind := kindFor(jid)
+		chatExpires := int64(0)
 		for _, hm := range conv.GetMessages() {
 			wm := hm.GetMessage()
 			if wm == nil || wm.GetKey() == nil {
@@ -908,6 +938,10 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			if viewOnce {
 				media = nil
 			}
+			expiration := messageExpiration(wm.GetMessage())
+			if expiration > 0 {
+				chatExpires = expiration
+			}
 			raw := marshalRaw(wm.GetMessage())
 			if viewOnce || isSystem {
 				raw = nil
@@ -948,6 +982,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				sender = chat
 				senderName = name
 			}
+			msgTS := unixFromWA(wm.GetMessageTimestamp())
 			if waiter != nil && media != nil && key.GetID() != "" {
 				mediaDownloads = append(mediaDownloads, mediaDownloadJob{
 					chat: chat, id: key.GetID(), ref: media,
@@ -959,11 +994,12 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				ID:         key.GetID(),
 				Sender:     sender,
 				SenderName: senderName,
-				TS:         unixFromWA(wm.GetMessageTimestamp()),
+				TS:         msgTS,
 				Text:       text,
 				FromMe:     key.GetFromMe(),
 				IsGroup:    isGroup,
 				MentionsMe: mentionsMe,
+				ExpiresAt:  expiresAt(msgTS, expiration),
 				MediaKind:  mediaKind,
 				MediaMIME:  mediaMIME,
 				MediaName:  mediaName,
@@ -972,11 +1008,12 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 			})
 		}
 		_ = a.store.UpsertChat(Chat{
-			JID:    chat,
-			Name:   name,
-			Kind:   kind,
-			Unread: int(conv.GetUnreadCount()),
-			LastTS: unixFromWA(conv.GetLastMsgTimestamp()),
+			JID:       chat,
+			Name:      name,
+			Kind:      kind,
+			Unread:    int(conv.GetUnreadCount()),
+			LastTS:    unixFromWA(conv.GetLastMsgTimestamp()),
+			ExpiresIn: chatExpires,
 		})
 	}
 	inserted, err := a.store.InsertBatch(batch)

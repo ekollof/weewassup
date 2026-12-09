@@ -16,8 +16,8 @@ video / audio / document download, file upload, `/icat` previews with
 click-to-open, reactions, edits/deletes, view-once markers, group system
 messages (live and in history), group management, sending quoted replies,
 mention rendering/highlights, read-only WhatsApp channels, presence for focused
-direct chats, and offline re-parsing are implemented. Typing uses WeeChat's
-built-in typing plugin.
+direct chats, disappearing-message expiry, and offline re-parsing are
+implemented. Typing uses WeeChat's built-in typing plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -172,6 +172,13 @@ expiry timers, so stale states disappear on their own.
 Focusing a direct chat also subscribes to that contact's presence. Online,
 offline and last-seen state appear in the buffer title. WhatsApp privacy
 settings can hide last seen; the title then only shows online or offline.
+
+Disappearing-message timers are learned from incoming messages and group
+setting changes. Expired messages and their media are removed from local
+history within about 30 seconds, and an open buffer reloads without them.
+Outgoing messages in a disappearing chat carry the same timer. Messages stored
+before this support was added have no expiry metadata, so they are not
+retroactively removed.
 
 ## Group management
 

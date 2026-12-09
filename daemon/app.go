@@ -183,6 +183,7 @@ func (a *App) Serve() error {
 	}
 	a.listener = ln
 	log.Printf("listening on %s", a.socketPath)
+	go a.runExpiryLoop()
 
 	for {
 		conn, err := ln.Accept()

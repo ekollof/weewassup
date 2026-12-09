@@ -1071,6 +1071,21 @@ wassup_chat_stop_history(struct t_wassup_chat *chat)
     chat->history_messages = NULL;
 }
 
+void
+wassup_chat_reload(struct t_wassup_chat *chat)
+{
+    if (!chat)
+        return;
+    wassup_chat_stop_history(chat);
+    chat->history_loaded = 0;
+    chat->history_pending = 0;
+    if (chat->buffer && weechat_current_buffer() == chat->buffer)
+    {
+        weechat_buffer_clear(chat->buffer);
+        wassup_chat_request_history(chat, 0);
+    }
+}
+
 static int
 wassup_chat_history_tick(const void *pointer, void *data, int remaining_calls)
 {

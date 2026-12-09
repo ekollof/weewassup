@@ -252,6 +252,68 @@ func TestReplyValidation(t *testing.T) {
 	}
 }
 
+func TestMessageExpiration(t *testing.T) {
+	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: proto.String("hi"),
+		ContextInfo: &waE2E.ContextInfo{
+			Expiration: proto.Uint32(86400),
+		},
+	}}
+	if got := messageExpiration(msg); got != 86400 {
+		t.Fatalf("messageExpiration() = %d", got)
+	}
+	if got := expiresAt(100, 86400); got != 86500 {
+		t.Fatalf("expiresAt() = %d", got)
+	}
+	if got := expiresAt(100, 0); got != 0 {
+		t.Fatalf("expiresAt(0) = %d", got)
+	}
+}
+
+func TestExpireMessages(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if err := s.UpsertChat(Chat{JID: "c", Name: "Chat", Kind: "dm"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetChatExpiration("c", 86400); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ChatExpiration("c"); got != 86400 {
+		t.Fatalf("ChatExpiration() = %d", got)
+	}
+	now := time.Now().Unix()
+	for _, m := range []Message{
+		{Chat: "c", ID: "old", TS: now - 10, Text: "old",
+			ExpiresAt: now - 1, MediaPath: "/tmp/old.jpg"},
+		{Chat: "c", ID: "new", TS: now - 5, Text: "new",
+			ExpiresAt: now + 3600},
+	} {
+		if _, err := s.InsertMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	visible, err := s.Messages("c", 10, 0)
+	if err != nil || len(visible) != 1 || visible[0].ID != "new" {
+		t.Fatalf("expired message visible: %+v, %v", visible, err)
+	}
+	chats, paths, err := s.ExpireMessages(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 1 || chats[0] != "c" ||
+		len(paths) != 1 || paths[0] != "/tmp/old.jpg" {
+		t.Fatalf("ExpireMessages() = %v, %v", chats, paths)
+	}
+	visible, err = s.Messages("c", 10, 0)
+	if err != nil || len(visible) != 1 || visible[0].ID != "new" {
+		t.Fatalf("remaining messages = %+v, %v", visible, err)
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

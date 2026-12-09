@@ -76,7 +76,9 @@ func (s *Store) reactionTarget(chat, id string) (Message, error) {
 	m := Message{Chat: chat}
 	err := s.db.QueryRow(`
 SELECT id, sender, from_me, text, `+reactionSummarySQL+`
-FROM messages m WHERE chat = ? AND id <> '' AND text <> ? AND (? = '' OR id = ?)
+FROM messages m WHERE chat = ? AND id <> '' AND text <> ?
+  AND (m.expires_at = 0 OR m.expires_at > CAST(strftime('%s','now') AS INTEGER))
+  AND (? = '' OR id = ?)
 ORDER BY ts DESC, rowid DESC LIMIT 1`, chat, unsupportedMessageText, id, id).
 		Scan(&m.ID, &m.Sender, &m.FromMe, &m.Text, &m.Reactions)
 	return m, err

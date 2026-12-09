@@ -121,6 +121,7 @@ void wassup_chat_set_presence(struct t_wassup_chat *chat, const char *text);
 void wassup_chats_clear_presence(struct t_wassup_account *account);
 void wassup_chat_forget(struct t_wassup_account *account, const char *jid);
 void wassup_chat_clear(struct t_wassup_chat *chat);
+void wassup_chat_reload(struct t_wassup_chat *chat);
 void wassup_chat_print_history(struct t_wassup_chat *chat,
                                struct json_object *messages);
 void wassup_chat_print_media(struct t_wassup_chat *chat, const char *path,

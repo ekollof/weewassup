@@ -116,6 +116,11 @@ type eventChatCleared struct {
 	Chat  string `json:"chat"`
 }
 
+type eventExpired struct {
+	Event string   `json:"event"`
+	Chats []string `json:"chats"`
+}
+
 type eventSync struct {
 	Event    string `json:"event"`
 	Chats    int    `json:"chats"`

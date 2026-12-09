@@ -972,6 +972,28 @@ wassup_handle_event(struct json_object *obj, const char *event)
 
         wassup_chat_clear(chat);
     }
+    else if (strcmp(event, "messages_expired") == 0)
+    {
+        struct json_object *chats = NULL;
+
+        if (json_object_object_get_ex(obj, "chats", &chats) &&
+            json_object_is_type(chats, json_type_array))
+        {
+            size_t i, size = json_object_array_length(chats);
+
+            for (i = 0; i < size; i++)
+            {
+                struct json_object *entry = json_object_array_get_idx(chats, i);
+                const char *jid = (entry &&
+                                   json_object_is_type(entry, json_type_string))
+                                      ? json_object_get_string(entry)
+                                      : NULL;
+
+                if (jid)
+                    wassup_chat_reload(wassup_chat_search(wassup_account, jid));
+            }
+        }
+    }
     else if (strcmp(event, "error") == 0)
     {
         wassup_error("%s", wassup_jstr(obj, "message"));

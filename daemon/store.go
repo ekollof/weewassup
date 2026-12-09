@@ -29,6 +29,9 @@ type Message struct {
 	MediaName string `json:"media_name,omitempty"`
 	MediaSize int64  `json:"media_size,omitempty"`
 
+	// ExpiresAt is a unix timestamp for disappearing messages; 0 means never.
+	ExpiresAt int64 `json:"-"`
+
 	// Raw is the serialized waE2E.Message for offline re-parsing. Not sent to
 	// the plugin.
 	Raw []byte `json:"-"`
@@ -42,6 +45,9 @@ type Chat struct {
 	Unread    int    `json:"unread"`
 	LastTS    int64  `json:"last_ts"`
 	NeedsSync bool   `json:"needs_sync,omitempty"`
+
+	// ExpiresIn is the disappearing-message timer in seconds; 0 means off.
+	ExpiresIn int64 `json:"-"`
 }
 
 // Store keeps local message history. WhatsApp does not provide an API to
@@ -116,11 +122,15 @@ CREATE TABLE IF NOT EXISTS reactions (
 		{"media_name", "TEXT NOT NULL DEFAULT ''"},
 		{"media_size", "INTEGER NOT NULL DEFAULT 0"},
 		{"mentions_me", "INTEGER NOT NULL DEFAULT 0"},
+		{"expires_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"raw_message", "BLOB"},
 	} {
 		if err := s.ensureColumn("messages", col.name, col.decl); err != nil {
 			return err
 		}
+	}
+	if err := s.ensureColumn("chats", "expires_in", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
 	}
 	return nil
 }
@@ -167,11 +177,11 @@ func (s *Store) insertMessageTx(ex execer, m Message) (bool, error) {
 INSERT OR IGNORE INTO messages
     (chat, id, sender, sender_name, ts, text, from_me, is_group,
      media_kind, media_path, media_mime, media_name, media_size,
-     mentions_me, raw_message)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     mentions_me, expires_at, raw_message)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.Chat, m.ID, m.Sender, m.SenderName, m.TS, m.Text, boolInt(m.FromMe), boolInt(m.IsGroup),
 		m.MediaKind, m.MediaPath, m.MediaMIME, m.MediaName, m.MediaSize,
-		boolInt(m.MentionsMe), m.Raw)
+		boolInt(m.MentionsMe), m.ExpiresAt, m.Raw)
 	if err != nil {
 		return false, err
 	}
@@ -194,10 +204,12 @@ SET text = ?,
     media_name = COALESCE(NULLIF(?, ''), media_name),
     media_size = CASE WHEN media_path = '' AND ? > 0 THEN ? ELSE media_size END,
     mentions_me = MAX(mentions_me, ?),
+    expires_at = MAX(expires_at, ?),
     raw_message = CASE WHEN length(?) > 0 THEN ? ELSE raw_message END
 WHERE chat = ? AND id = ? AND text = ?`,
 			m.Text, m.MediaKind, m.MediaMIME, m.MediaName, m.MediaSize, m.MediaSize,
-			boolInt(m.MentionsMe), m.Raw, m.Raw, m.Chat, m.ID, unsupportedMessageText)
+			boolInt(m.MentionsMe), m.ExpiresAt, m.Raw, m.Raw, m.Chat, m.ID,
+			unsupportedMessageText)
 		return false, err
 	}
 	kind := "dm"
@@ -268,13 +280,16 @@ func (s *Store) UpsertChat(c Chat) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`
-INSERT INTO chats (jid, name, kind, unread, last_ts) VALUES (?, ?, ?, ?, ?)
+INSERT INTO chats (jid, name, kind, unread, last_ts, expires_in)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(jid) DO UPDATE SET
     name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE chats.name END,
     kind = CASE WHEN excluded.kind <> '' THEN excluded.kind ELSE chats.kind END,
     unread = MAX(chats.unread, excluded.unread),
-    last_ts = MAX(chats.last_ts, excluded.last_ts)`,
-		c.JID, c.Name, c.Kind, c.Unread, c.LastTS)
+    last_ts = MAX(chats.last_ts, excluded.last_ts),
+    expires_in = CASE WHEN excluded.expires_in > 0
+                      THEN excluded.expires_in ELSE chats.expires_in END`,
+		c.JID, c.Name, c.Kind, c.Unread, c.LastTS, c.ExpiresIn)
 	return err
 }
 
@@ -329,13 +344,13 @@ func (s *Store) Chat(jid string) (Chat, error) {
 	var c Chat
 	var needs int
 	err := s.db.QueryRow(`
-SELECT jid, name, kind, unread, last_ts,
+SELECT jid, name, kind, unread, last_ts, expires_in,
        kind = 'group' AND EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender = chats.jid)
    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender <> chats.jid)
 FROM chats WHERE jid = ?`, jid).
-		Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS, &needs)
+		Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS, &c.ExpiresIn, &needs)
 	c.NeedsSync = needs != 0
 	if err == sql.ErrNoRows {
 		return c, nil
@@ -394,9 +409,87 @@ func (s *Store) MessageContent(chat, id string) (string, []byte, error) {
 	var text string
 	var raw []byte
 	err := s.db.QueryRow(`
-SELECT text, raw_message FROM messages WHERE chat = ? AND id = ?`, chat, id).
-		Scan(&text, &raw)
+SELECT text, raw_message FROM messages
+WHERE chat = ? AND id = ?
+  AND (expires_at = 0 OR expires_at > CAST(strftime('%s','now') AS INTEGER))`,
+		chat, id).Scan(&text, &raw)
 	return text, raw, err
+}
+
+// SetChatExpiration stores the disappearing-message timer in seconds.
+func (s *Store) SetChatExpiration(jid string, seconds int64) error {
+	if jid == "" {
+		return nil
+	}
+	if seconds < 0 {
+		seconds = 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE chats SET expires_in = ? WHERE jid = ?`, seconds, jid)
+	return err
+}
+
+// ChatExpiration returns the disappearing-message timer in seconds, or 0.
+func (s *Store) ChatExpiration(jid string) int64 {
+	var seconds int64
+	_ = s.db.QueryRow(`SELECT expires_in FROM chats WHERE jid = ?`, jid).Scan(&seconds)
+	return seconds
+}
+
+// ExpireMessages removes messages whose disappearing timer elapsed and
+// returns the affected chats and media paths.
+func (s *Store) ExpireMessages(now int64) ([]string, []string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+SELECT chat, media_path FROM messages
+WHERE expires_at > 0 AND expires_at <= ?`, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := make(map[string]bool)
+	var chats, paths []string
+	for rows.Next() {
+		var chat, path string
+		if err := rows.Scan(&chat, &path); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		if !seen[chat] {
+			seen[chat] = true
+			chats = append(chats, chat)
+		}
+		if path != "" {
+			paths = append(paths, path)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return nil, nil, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := tx.Exec(`
+DELETE FROM reactions
+WHERE EXISTS (
+    SELECT 1 FROM messages m
+    WHERE m.chat = reactions.chat AND m.id = reactions.message_id
+      AND m.expires_at > 0 AND m.expires_at <= ?
+)`, now); err != nil {
+		tx.Rollback()
+		return nil, nil, err
+	}
+	if _, err := tx.Exec(`
+DELETE FROM messages WHERE expires_at > 0 AND expires_at <= ?`, now); err != nil {
+		tx.Rollback()
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return chats, paths, nil
 }
 
 func (s *Store) SetChatName(jid, name string) error {
@@ -428,9 +521,11 @@ func (s *Store) messages(chat string, limit int, before int64, copiesOnly, downl
 	                       AND (sender_name = chat OR
 	                            sender_name = substr(chat, 1, instr(chat, '@') - 1))
 	                  THEN '' ELSE sender_name END,
-	             ts, text, from_me, is_group, mentions_me,
+	             ts, text, from_me, is_group, mentions_me, expires_at,
 	             media_kind, media_path, media_mime, media_name, media_size, ` + reactionSummarySQL + `
-	      FROM messages m WHERE chat = ?`
+	      FROM messages m WHERE chat = ?
+	        AND (m.expires_at = 0 OR
+	             m.expires_at > CAST(strftime('%s','now') AS INTEGER))`
 	args := []any{chat}
 	if copiesOnly {
 		q += ` AND id <> '' AND (from_me = 1 OR (sender <> '' AND (is_group = 0 OR sender <> chat)))
@@ -454,7 +549,7 @@ func (s *Store) messages(chat string, limit int, before int64, copiesOnly, downl
 		var m Message
 		var fromMe, isGroup, mentionsMe int
 		if err := rows.Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS,
-			&m.Text, &fromMe, &isGroup, &mentionsMe,
+			&m.Text, &fromMe, &isGroup, &mentionsMe, &m.ExpiresAt,
 			&m.MediaKind, &m.MediaPath, &m.MediaMIME, &m.MediaName,
 			&m.MediaSize, &m.Reactions); err != nil {
 			return nil, err
@@ -527,6 +622,7 @@ func (s *Store) LatestHistoryAnchor(chat string) (Message, error) {
 SELECT chat, id, sender, sender_name, ts, text, from_me, is_group,
        media_kind, media_path, media_mime, media_name, media_size
 FROM messages WHERE chat = ? AND id <> '' AND text <> ?
+  AND (expires_at = 0 OR expires_at > CAST(strftime('%s','now') AS INTEGER))
 ORDER BY ts DESC LIMIT 1`, chat, unsupportedMessageText).
 		Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS, &m.Text,
 			&fromMe, &isGroup, &m.MediaKind, &m.MediaPath, &m.MediaMIME,
@@ -559,7 +655,9 @@ func (s *Store) RawMessages(chat string, limit int) ([]Message, error) {
 		limit = 200
 	}
 	q := `SELECT chat, id, text, raw_message FROM messages
-	      WHERE raw_message IS NOT NULL AND length(raw_message) > 0`
+	      WHERE raw_message IS NOT NULL AND length(raw_message) > 0
+	        AND (expires_at = 0 OR
+	             expires_at > CAST(strftime('%s','now') AS INTEGER))`
 	args := []any{}
 	if chat != "" {
 		q += ` AND chat = ?`
