@@ -319,6 +319,12 @@ func (a *App) handle(c *wsClient, req request) {
 	case "replytargets":
 		resp.Chat = req.Chat
 		resp.Messages, err = a.ReplyTargets(req.Chat, req.Limit)
+	case "ownmessages":
+		resp.Chat = req.Chat
+		resp.Messages, err = a.OwnMessages(req.Chat, req.Limit)
+	case "delete":
+		resp.Chat = req.Chat
+		err = a.DeleteMessage(ctx, req.Chat, req.MessageID)
 	case "react", "unreact":
 		resp.Chat = req.Chat
 		emoji := req.Text

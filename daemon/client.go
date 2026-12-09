@@ -362,6 +362,71 @@ func (a *App) ReplyTargets(chat string, limit int) ([]Message, error) {
 	return out, nil
 }
 
+// OwnMessages returns recent outgoing messages for selection.
+func (a *App) OwnMessages(chat string, limit int) ([]Message, error) {
+	if chat == "" {
+		return nil, fmt.Errorf("no chat")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	all, err := a.store.Messages(chat, limit*2, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Message, 0, limit)
+	for _, m := range all {
+		if !m.FromMe || m.Text == "" || m.Text == "[deleted]" ||
+			m.SenderName == "system" {
+			continue
+		}
+		out = append(out, m)
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
+// DeleteMessage revokes one of the user's own messages for everyone.
+func (a *App) DeleteMessage(ctx context.Context, chat, id string) error {
+	if chat == "" || id == "" {
+		return fmt.Errorf("no message selected")
+	}
+	jid, err := parseRecipientJID(chat)
+	if err != nil {
+		return err
+	}
+	if jid.Server == types.NewsletterServer {
+		return fmt.Errorf("WhatsApp channels are read-only")
+	}
+	target, err := a.store.reactionTarget(chat, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("the message is no longer stored")
+	}
+	if err != nil {
+		return err
+	}
+	if !target.FromMe {
+		return fmt.Errorf("you can only delete your own messages")
+	}
+	if !a.mock {
+		if a.cli == nil || !a.cli.IsLoggedIn() {
+			return errNotPaired
+		}
+		if _, err := a.cli.RevokeMessage(ctx, jid, types.MessageID(id)); err != nil {
+			return err
+		}
+	}
+	if err := a.store.MarkDeleted(chat, id); err != nil {
+		return err
+	}
+	a.hub.broadcast(eventMessageChanged{
+		Event: "message_changed", Chat: chat, ID: id, Kind: "delete",
+	})
+	return nil
+}
+
 // Reply sends a text message quoting an existing stored message.
 func (a *App) Reply(ctx context.Context, chat, text, targetID, targetSender string) error {
 	if chat == "" {

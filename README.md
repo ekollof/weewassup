@@ -135,6 +135,7 @@ Logout / unlink:
 | `/cwassup send <text>` | Send text to the current chat |
 | `/cwassup reply [<text>]` | Reply to the latest incoming message, or pick a target when no text is given |
 | `/cwassup reply -cancel` | Cancel a pending reply target |
+| `/cwassup delete` | Pick one of your messages and revoke it for everyone |
 | `/cwassup react <emoji> [id]` | React to a message, defaulting to the latest message in the current chat |
 | `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |
 | `/cwassup upload <file> [caption]` | Send a file to the current chat |
@@ -274,6 +275,10 @@ in the current chat. Selecting one leaves the input prompt as `[reply]`; type
 your message and press Enter to send it as a quote. `/cwassup reply -cancel`
 clears the pending target. `/cwassup reply <text>` still replies directly to
 the latest incoming message.
+
+`/cwassup delete` opens a picker of your last 20 sent messages. Selecting one
+asks for confirmation, then revokes it for everyone through WhatsApp. Deleted
+and expired messages are excluded from the picker.
 
 ## Media
 

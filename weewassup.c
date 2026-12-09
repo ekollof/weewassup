@@ -683,6 +683,49 @@ wassup_member_select_cb(const struct wassup_picker_entry *entry, void *data)
                        &wassup_member_action_cb, NULL, NULL);
 }
 
+static char wassup_delete_chat[256];
+static char wassup_delete_id[256];
+
+static void
+wassup_delete_confirm_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    struct json_object *request;
+
+    (void)data;
+    if (!entry || strcmp(entry->value, "delete") != 0 ||
+        !wassup_delete_chat[0] || !wassup_delete_id[0])
+        return;
+    request = wassup_request_new(wassup_account, "delete");
+    if (!request)
+        return;
+    json_object_object_add(request, "chat",
+                           json_object_new_string(wassup_delete_chat));
+    json_object_object_add(request, "message_id",
+                           json_object_new_string(wassup_delete_id));
+    wassup_request_send(wassup_account, request);
+    wassup_printf("%sdelete requested", weechat_prefix("network"));
+}
+
+static void
+wassup_delete_select_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    struct wassup_picker_entry actions[2];
+
+    (void)data;
+    if (!entry || !entry->value[0])
+        return;
+    snprintf(wassup_delete_id, sizeof(wassup_delete_id), "%s", entry->value);
+    snprintf(actions[0].label, sizeof(actions[0].label),
+             "Delete for everyone");
+    snprintf(actions[0].value, sizeof(actions[0].value), "delete");
+    actions[0].selectable = 1;
+    snprintf(actions[1].label, sizeof(actions[1].label), "Cancel");
+    snprintf(actions[1].value, sizeof(actions[1].value), "cancel");
+    actions[1].selectable = 1;
+    wassup_picker_open("delete-confirm", "Delete this message?", actions, 2,
+                       &wassup_delete_confirm_cb, NULL, NULL);
+}
+
 static void
 wassup_handle_response(struct json_object *obj)
 {
@@ -1018,6 +1061,76 @@ wassup_handle_response(struct json_object *obj)
                 free(entries);
             }
         }
+    }
+    else if (strcmp(cmd, "ownmessages") == 0)
+    {
+        struct json_object *messages = NULL;
+
+        if (json_object_object_get_ex(obj, "messages", &messages) &&
+            json_object_is_type(messages, json_type_array))
+        {
+            size_t i, size = json_object_array_length(messages);
+            const char *chat_jid = wassup_jstr(obj, "chat");
+
+            if (size == 0)
+            {
+                wassup_printf("%sno sent messages to delete",
+                              weechat_prefix("network"));
+            }
+            else
+            {
+                struct wassup_picker_entry *entries =
+                    calloc(size, sizeof(*entries));
+                size_t count = 0;
+
+                if (!entries)
+                {
+                    wassup_error("out of memory building delete picker");
+                    return;
+                }
+                snprintf(wassup_delete_chat, sizeof(wassup_delete_chat), "%s",
+                         chat_jid ? chat_jid : "");
+                for (i = size; i > 0 && count < 20; i--)
+                {
+                    struct json_object *m =
+                        json_object_array_get_idx(messages, i - 1);
+                    const char *id = wassup_jstr(m, "id");
+                    const char *text = wassup_jstr(m, "text");
+                    long long ts = wassup_jll(m, "ts", 0);
+                    struct wassup_picker_entry *entry = &entries[count];
+                    char when[32] = "";
+
+                    if (!id || !id[0] || !text || !text[0])
+                        continue;
+                    if (ts > 0)
+                    {
+                        time_t t = (time_t)ts;
+                        struct tm tm;
+
+                        localtime_r(&t, &tm);
+                        strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
+                    }
+                    snprintf(entry->label, sizeof(entry->label), "%s", text);
+                    snprintf(entry->sublabel, sizeof(entry->sublabel), "%s",
+                             when);
+                    snprintf(entry->value, sizeof(entry->value), "%s", id);
+                    entry->selectable = 1;
+                    wassup_sanitize_text(entry->label);
+                    wassup_utf8_trim(entry->label);
+                    count++;
+                }
+                if (count == 0 ||
+                    !wassup_picker_open("delete", "Delete a message", entries,
+                                        count, &wassup_delete_select_cb, NULL,
+                                        NULL))
+                    wassup_error("no messages available for the delete picker");
+                free(entries);
+            }
+        }
+    }
+    else if (strcmp(cmd, "delete") == 0)
+    {
+        wassup_printf("%smessage deleted", weechat_prefix("network"));
     }
     else if (strcmp(cmd, "resync") == 0)
     {
@@ -1740,6 +1853,7 @@ wassup_cmd_help(void)
     wassup_printf("  forget -yes          Remove local history (phone unchanged)");
     wassup_printf("  send <text>          Send text to the current chat");
     wassup_printf("  reply <text>         Reply to the latest incoming message");
+    wassup_printf("  delete               Pick one of your messages and revoke it");
     wassup_printf("  react <emoji> [id]   React to a message (default: latest)");
     wassup_printf("  unreact [id]         Remove your reaction");
     wassup_printf("  upload <file> [cap]  Send a file to the current chat");
@@ -2352,6 +2466,30 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             }
         }
     }
+    else if (weechat_strcasecmp(cmd, "delete") == 0)
+    {
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+        }
+        else if (chat->kind && strcmp(chat->kind, "channel") == 0)
+        {
+            wassup_error("WhatsApp channels are read-only");
+        }
+        else
+        {
+            request = wassup_request_new(wassup_account, "ownmessages");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
+                json_object_object_add(request, "limit",
+                                       json_object_new_int(20));
+                wassup_request_send(wassup_account, request);
+            }
+        }
+    }
     else if (weechat_strcasecmp(cmd, "send") == 0)
     {
         chat = wassup_command_chat(buffer);
@@ -2747,7 +2885,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
         "history|more [count]|search [-all] <text>|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
-        "send|reply <text>|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
+        "send|reply <text>|delete|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
         "disconnect:   Drop the websocket but keep the paired session\n"
@@ -2777,6 +2915,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "forget -yes:  Remove this chat and its media from local history only\n"
         "send:         Send text to the current chat\n"
         "reply:        Reply to the latest incoming message\n"
+        "delete:       Pick one of your messages and revoke it\n"
         "react:        React to a message (default: latest)\n"
         "unreact:      Remove your reaction (default: latest)\n"
         "upload:       Send a file to the current chat\n"
@@ -2789,7 +2928,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
         "history|more|search|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
-        "send|reply|react|unreact|upload|read|quit|debug|version|help",
+        "send|reply|delete|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 
     weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);

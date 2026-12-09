@@ -364,6 +364,44 @@ func TestReplyTargets(t *testing.T) {
 	}
 }
 
+func TestOwnMessagesAndDelete(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	for _, m := range []Message{
+		{Chat: "c@s.whatsapp.net", ID: "m1", TS: 1, Text: "mine", FromMe: true},
+		{Chat: "c@s.whatsapp.net", ID: "m2", TS: 2, Text: "theirs", SenderName: "Alice"},
+		{Chat: "c@s.whatsapp.net", ID: "m3", TS: 3, Text: "[deleted]", FromMe: true},
+		{Chat: "c@s.whatsapp.net", ID: "m4", TS: 4, Text: "system", SenderName: "system", FromMe: true},
+	} {
+		if _, err := s.InsertMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{mock: true, store: s, hub: newHub()}
+	own, err := a.OwnMessages("c@s.whatsapp.net", 10)
+	if err != nil || len(own) != 1 || own[0].ID != "m1" {
+		t.Fatalf("OwnMessages() = %+v, %v", own, err)
+	}
+	if err := a.DeleteMessage(context.Background(), "c@s.whatsapp.net", "m1"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages("c@s.whatsapp.net", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.ID == "m1" && m.Text != "[deleted]" {
+			t.Fatalf("delete left %+v", m)
+		}
+	}
+	if err := a.DeleteMessage(context.Background(), "c@s.whatsapp.net", "m2"); err == nil {
+		t.Fatal("deleting someone else's message succeeded")
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {
