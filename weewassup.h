@@ -53,6 +53,7 @@ struct t_wassup_chat
     int muted;
     int archived;
     int online; /* -1 unknown, 0 offline, 1 online */
+    long long last_seen;
     int history_loaded;
     int history_pending;
     int history_limit;

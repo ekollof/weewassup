@@ -466,6 +466,7 @@ wassup_chats_clear_presence(struct t_wassup_account *account)
     {
         wassup_chat_set_presence(chat, NULL);
         chat->online = -1;
+        chat->last_seen = 0;
     }
     wassup_server_nicklist_refresh(account);
 }
@@ -1516,6 +1517,9 @@ wassup_server_nicklist_refresh(struct t_wassup_account *account)
         for (chat = account->chats; chat; chat = chat->next_chat)
         {
             const char *name;
+            const char *prefix;
+            const char *prefix_color;
+            const char *nick_color;
             char clean[128];
 
             if (!chat->kind || strcmp(chat->kind, "dm") != 0 ||
@@ -1525,8 +1529,26 @@ wassup_server_nicklist_refresh(struct t_wassup_account *account)
             snprintf(clean, sizeof(clean), "%s", name ? name : "?");
             wassup_utf8_fix(clean);
             wassup_utf8_trim(clean);
+            if (chat->online)
+            {
+                prefix = "●";
+                prefix_color = "green";
+                nick_color = "cyan";
+            }
+            else if (chat->last_seen > 0)
+            {
+                prefix = "◐";
+                prefix_color = "yellow";
+                nick_color = "darkgray";
+            }
+            else
+            {
+                prefix = "○";
+                prefix_color = "darkgray";
+                nick_color = "darkgray";
+            }
             weechat_nicklist_add_nick(account->server_buffer, group, clean,
-                                      pass ? "cyan" : "darkgray", "", "", 1);
+                                      nick_color, prefix, prefix_color, 1);
         }
     }
 }

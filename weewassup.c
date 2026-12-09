@@ -50,6 +50,7 @@ static int wassup_open_file_cb(const void *pointer, void *data,
                                const char *signal,
                                struct t_hashtable *hashtable);
 static void wassup_cmd_open(const char *needle);
+static struct t_wassup_chat *wassup_find_chat(const char *needle);
 static struct wassup_picker_entry *wassup_chat_entries(const char *needle,
                                                        size_t *out_count);
 static void wassup_open_select_cb(const struct wassup_picker_entry *entry,
@@ -1976,6 +1977,7 @@ wassup_handle_event(struct json_object *obj, const char *event)
         if (chat)
         {
             chat->online = !unavailable;
+            chat->last_seen = unavailable ? last_seen : 0;
             if (!unavailable)
             {
                 snprintf(text, sizeof(text), "online");
@@ -3714,6 +3716,87 @@ wassup_picker_nav_cb(const void *pointer, void *data,
     return WEECHAT_RC_OK_EAT;
 }
 
+/* Nicklist click: open the matching WhatsApp chat on our server buffer, and
+ * fall back to the normal /query behaviour elsewhere. */
+static char *wassup_saved_nick_click;
+
+static int
+wassup_nick_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
+               int argc, char **argv, char **argv_eol)
+{
+    const char *nick = NULL;
+    struct t_gui_buffer *current = weechat_current_buffer();
+    const char *full_name;
+
+    (void)pointer;
+    (void)data;
+    (void)buffer;
+    if (argc >= 3)
+        nick = argv_eol[2];
+    else if (argc >= 2)
+        nick = argv[1];
+    if (!nick || !nick[0])
+        return WEECHAT_RC_OK_EAT;
+
+    full_name = current ? weechat_buffer_get_string(current, "full_name") : NULL;
+    if (full_name &&
+        strcmp(full_name, "weewassup.server.default") == 0)
+    {
+        struct t_wassup_chat *chat = wassup_find_chat(nick);
+
+        if (chat)
+            wassup_cmd_open(chat->jid);
+        else
+            wassup_error("no chat matching '%s'", nick);
+    }
+    else
+    {
+        char command[512];
+
+        snprintf(command, sizeof(command), "/query %s", nick);
+        weechat_command(NULL, command);
+    }
+    return WEECHAT_RC_OK_EAT;
+}
+
+static void
+wassup_bind_nick_click(void)
+{
+    struct t_config_option *option;
+    const char *current;
+
+    option = weechat_config_get(
+        "weechat.key_mouse.@item(buffer_nicklist):button1");
+    if (option)
+    {
+        current = weechat_config_string(option);
+        free(wassup_saved_nick_click);
+        wassup_saved_nick_click = current ? strdup(current) : NULL;
+    }
+    if (!wassup_saved_nick_click)
+        wassup_saved_nick_click = strdup(
+            "/window ${_window_number};/query ${nick}");
+    weechat_command(NULL, "/key bindctxt mouse "
+                         "@item(buffer_nicklist):button1 "
+                         "/cwassup-nick ${nick}");
+}
+
+static void
+wassup_unbind_nick_click(void)
+{
+    char command[1024];
+
+    if (wassup_saved_nick_click)
+    {
+        snprintf(command, sizeof(command),
+                 "/key bindctxt mouse @item(buffer_nicklist):button1 %s",
+                 wassup_saved_nick_click);
+        weechat_command(NULL, command);
+        free(wassup_saved_nick_click);
+        wassup_saved_nick_click = NULL;
+    }
+}
+
 int
 weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
 {
@@ -3763,6 +3846,14 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
     /* Keep natural ordering even if a user lowers the option. */
     history_count = wassup_config.look_history_count;
     (void)history_count;
+
+    weechat_hook_command(
+        "cwassup-nick",
+        "Open a WhatsApp chat from the server nicklist",
+        "nick",
+        "nick: nicklist entry name",
+        "nick",
+        &wassup_nick_cb, NULL, NULL);
 
     weechat_hook_command(
         "cwassup-picker-nav",
@@ -3835,6 +3926,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "send|reply|edit|forward|download|pin|unpin|info|export|delete|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 
+    wassup_bind_nick_click();
     weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);
     return WEECHAT_RC_OK;
 }
@@ -3845,6 +3937,7 @@ weechat_plugin_end(struct t_weechat_plugin *plugin)
     (void)plugin;
 
     wassup_unloading = 1;
+    wassup_unbind_nick_click();
     wassup_picker_shutdown();
     wassup_form_shutdown();
     weechat_key_unbind("mouse", "@chat(weewassup.*):button1");
