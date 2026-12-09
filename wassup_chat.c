@@ -603,9 +603,16 @@ wassup_chat_request_history(struct t_wassup_chat *chat, int limit)
 
     if (!chat || chat->history_pending)
         return;
-    count = limit > 0 ? limit : weechat_config_integer(wassup_config.look_history_count);
+    if (limit > 0)
+        count = limit;
+    else if (chat->history_limit > 0)
+        count = chat->history_limit;
+    else
+        count = weechat_config_integer(wassup_config.look_history_count);
     if (count <= 0)
         count = 100;
+    if (count > 1000)
+        count = 1000;
     request = wassup_request_new(chat->account, "history");
     if (!request)
         return;
@@ -1083,6 +1090,28 @@ wassup_chat_reload(struct t_wassup_chat *chat)
     {
         weechat_buffer_clear(chat->buffer);
         wassup_chat_request_history(chat, 0);
+    }
+}
+
+void
+wassup_chat_reload_limit(struct t_wassup_chat *chat, int count)
+{
+    if (!chat)
+        return;
+    if (count <= 0)
+        count = weechat_config_integer(wassup_config.look_history_count);
+    if (count <= 0)
+        count = 100;
+    if (count > 1000)
+        count = 1000;
+    chat->history_limit = count;
+    wassup_chat_stop_history(chat);
+    chat->history_loaded = 0;
+    chat->history_pending = 0;
+    if (chat->buffer)
+    {
+        weechat_buffer_clear(chat->buffer);
+        wassup_chat_request_history(chat, count);
     }
 }
 

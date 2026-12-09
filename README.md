@@ -114,6 +114,7 @@ Logout / unlink:
 | `/cwassup names` | Refresh DM names from contacts |
 | `/cwassup open <name\|jid\|phone>` | Open a chat or start a DM |
 | `/cwassup history [count]` | Load local history into the current chat |
+| `/cwassup more [count]` | Load older local history (up to 1000 messages) |
 | `/cwassup resync [count]` | Re-fetch recent history from the phone; repairs sender names |
 | `/cwassup reparse [-all] [count]` | Re-run the parser over stored raw protobufs |
 | `/cwassup create "<name>" <phone\|jid> [...]` | Create a group with those participants |
@@ -235,6 +236,12 @@ The daemon therefore:
 History sync is bounded by what the phone chooses to send. Messages from
 before pairing may be incomplete. There is no API to page backwards through
 WhatsApp's cloud archive.
+
+Each chat initially loads `look.history_count` messages. `/cwassup history
+[count]` reloads with a specific limit and `/cwassup more [count]` raises the
+current limit by `count`, up to 1000 messages. Both clear and reprint the
+buffer from local history, so the oldest messages are available by scrolling
+up afterwards.
 
 ## Media
 

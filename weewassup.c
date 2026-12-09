@@ -1334,6 +1334,7 @@ wassup_cmd_help(void)
     wassup_printf("  names                Refresh DM names from contacts");
     wassup_printf("  open <name|jid>      Open a known chat, or start a DM by phone/JID");
     wassup_printf("  history [count]      Load local history into the current chat");
+    wassup_printf("  more [count]         Load older local history into the current chat");
     wassup_printf("  resync [count]       Re-fetch recent history from the phone");
     wassup_printf("  reparse [count]      Re-parse stored raw messages locally");
     wassup_printf("  create \"<name>\" <phone|jid> [more...]");
@@ -1566,9 +1567,39 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_error("run this in a WhatsApp chat buffer");
             return WEECHAT_RC_OK;
         }
-        chat->history_loaded = 0;
-        chat->history_pending = 0;
-        wassup_chat_request_history(chat, (argc >= 3) ? atoi(argv[2]) : 0);
+        wassup_chat_reload_limit(chat, (argc >= 3) ? atoi(argv[2]) : 0);
+    }
+    else if (weechat_strcasecmp(cmd, "more") == 0)
+    {
+        int count = (argc >= 3) ? atoi(argv[2]) : 100;
+        int base, total;
+
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+            return WEECHAT_RC_OK;
+        }
+        if (count <= 0)
+            count = 100;
+        if (count > 500)
+            count = 500;
+        base = chat->history_limit > 0
+                   ? chat->history_limit
+                   : weechat_config_integer(wassup_config.look_history_count);
+        if (base <= 0)
+            base = 100;
+        total = base + count;
+        if (total > 1000)
+            total = 1000;
+        if (total <= base)
+        {
+            wassup_error("already at the 1000-message history limit");
+            return WEECHAT_RC_OK;
+        }
+        wassup_chat_reload_limit(chat, total);
+        wassup_printf("%sloading up to %d messages from local history",
+                      weechat_prefix("network"), total);
     }
     else if (weechat_strcasecmp(cmd, "resync") == 0)
     {
@@ -2190,7 +2221,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|resync|reparse|create|add|remove|promote|demote|leave|expire|forget|"
+        "history|more [count]|resync|reparse|create|add|remove|promote|demote|leave|expire|forget|"
         "send|reply <text>|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
@@ -2202,6 +2233,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "names:        Refresh DM display names from contacts\n"
         "open:         Open a chat, or start a DM with a phone number/JID\n"
         "history:      Load local history into the current chat\n"
+        "more:         Load older local history into the current chat\n"
         "resync:       Re-fetch recent history from the phone\n"
         "reparse:      Re-parse stored raw messages locally\n"
         "create:       Create a group: create \"name\" <phone|jid> ...\n"
@@ -2225,7 +2257,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|resync|reparse|create|add|remove|promote|demote|leave|expire|forget|"
+        "history|more|resync|reparse|create|add|remove|promote|demote|leave|expire|forget|"
         "send|reply|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 
