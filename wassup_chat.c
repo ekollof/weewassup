@@ -1483,6 +1483,23 @@ wassup_is_chat_buffer(struct t_gui_buffer *buffer)
     return (jid && jid[0]) ? 1 : 0;
 }
 
+static int
+wassup_nicklist_name_ok(const char *name)
+{
+    const unsigned char *p;
+    int has_letter = 0;
+
+    if (!name || !name[0] || strchr(name, '@'))
+        return 0;
+    for (p = (const unsigned char *)name; *p; p++)
+    {
+        if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+            *p >= 0x80)
+            has_letter = 1;
+    }
+    return has_letter;
+}
+
 void
 wassup_server_nicklist_refresh(struct t_wassup_account *account)
 {
@@ -1549,6 +1566,8 @@ wassup_server_nicklist_refresh(struct t_wassup_account *account)
             snprintf(clean, sizeof(clean), "%s", name ? name : "?");
             wassup_utf8_fix(clean);
             wassup_utf8_trim(clean);
+            if (!wassup_nicklist_name_ok(clean))
+                continue;
             if (pass == 2)
             {
                 prefix = "●";

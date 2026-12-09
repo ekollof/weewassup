@@ -909,6 +909,7 @@ func (a *App) handleEvent(raw any) {
 		go a.syncChatState()
 		go a.syncGroups()
 		go a.subscribeRecentPresence()
+		go a.refreshChatNames()
 	case *events.Disconnected:
 		a.setState("disconnected", "", "")
 	case *events.LoggedOut:

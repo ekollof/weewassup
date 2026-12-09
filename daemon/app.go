@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
@@ -609,6 +610,21 @@ func (a *App) Disconnect() {
 
 // refreshChatNames fills JID-only DM names from the whatsmeow contact store.
 // History sync gives group names but often no DM display names.
+func unresolvedChatName(name, jid string) bool {
+	if name == "" || name == jid {
+		return true
+	}
+	for _, r := range name {
+		if unicode.IsLetter(r) {
+			return false
+		}
+		if r > 127 && !unicode.IsSpace(r) && !unicode.IsPunct(r) {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) refreshChatNames() int {
 	if a.cli == nil || a.mock {
 		return 0
@@ -621,7 +637,7 @@ func (a *App) refreshChatNames() int {
 		return 0
 	}
 	for _, c := range chats {
-		if c.Name != "" && c.Name != c.JID {
+		if !unresolvedChatName(c.Name, c.JID) {
 			continue
 		}
 		jid, err := parseJID(c.JID)

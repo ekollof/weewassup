@@ -674,6 +674,29 @@ func TestExportChat(t *testing.T) {
 	}
 }
 
+func TestUnresolvedChatName(t *testing.T) {
+	cases := []struct {
+		name string
+		jid  string
+		want bool
+	}{
+		{"", "1@s.whatsapp.net", true},
+		{"1@s.whatsapp.net", "1@s.whatsapp.net", true},
+		{"31612345678", "1@s.whatsapp.net", true},
+		{"+31 6 1234", "1@s.whatsapp.net", true},
+		{".", "1@s.whatsapp.net", true},
+		{"Alice", "1@s.whatsapp.net", false},
+		{"example.org", "1@s.whatsapp.net", false},
+		{"🙂", "1@s.whatsapp.net", false},
+	}
+	for _, tc := range cases {
+		if got := unresolvedChatName(tc.name, tc.jid); got != tc.want {
+			t.Fatalf("unresolvedChatName(%q) = %v, want %v",
+				tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

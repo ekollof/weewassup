@@ -204,9 +204,10 @@ settings can hide last seen; the title then only shows online or offline.
 The server buffer nicklist lists known direct chats. Presence is learned on
 connect for up to 15 recent chats, paced to avoid flooding WhatsApp, and for
 chats you focus. Prefixes are `●` online, `◐` known last seen, `○` offline and
-`·` unknown. Clicking a nick opens that WhatsApp chat; on other buffers the
-normal `/query <nick>` behaviour is preserved. The original mouse binding is
-restored when the plugin unloads.
+`·` unknown. Numeric/phone-only names, bare JIDs and punctuation-only names
+are omitted until a contact name resolves. Clicking a nick opens that WhatsApp
+chat; on other buffers the normal `/query <nick>` behaviour is preserved. The
+original mouse binding is restored when the plugin unloads.
 
 Disappearing-message timers are learned from incoming messages and group
 setting changes. `/cwassup expire <off|24h|7d|90d>` sets the timer for the
