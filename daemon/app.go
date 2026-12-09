@@ -418,6 +418,9 @@ func (a *App) handle(c *wsClient, req request) {
 		err = a.ClearLocalChat(ctx, req.Chat)
 	case "join":
 		resp.Chat, err = a.JoinGroup(ctx, req.Text)
+	case "invite":
+		resp.Chat = req.Chat
+		resp.Name, err = a.GroupInviteLink(ctx, req.Chat, req.Text == "reset")
 	case "version":
 		resp.Version = version
 	case "names":

@@ -275,6 +275,25 @@ func (a *App) mockGroupMembers(chat string) []Member {
 	return members
 }
 
+// GroupInviteLink returns the current group invite link, optionally resetting
+// (revoking) the old one.
+func (a *App) GroupInviteLink(ctx context.Context, chat string, reset bool) (string, error) {
+	jid, err := parseJID(chat)
+	if err != nil {
+		return "", err
+	}
+	if jid.Server != types.GroupServer {
+		return "", fmt.Errorf("%s is not a group", chat)
+	}
+	if a.mock {
+		return "", fmt.Errorf("group invites are not available in mock mode")
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return "", errNotPaired
+	}
+	return a.cli.GetGroupInviteLink(ctx, jid, reset)
+}
+
 func (a *App) LeaveGroup(ctx context.Context, chat string) error {
 	jid, err := parseJID(chat)
 	if err != nil {

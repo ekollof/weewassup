@@ -1405,6 +1405,13 @@ wassup_handle_response(struct json_object *obj)
         wassup_printf("%sexported chat to %s", weechat_prefix("network"),
                       (path && path[0]) ? path : "?");
     }
+    else if (strcmp(cmd, "invite") == 0)
+    {
+        const char *link = wassup_jstr(obj, "name");
+
+        wassup_printf("%sgroup invite link: %s", weechat_prefix("network"),
+                      (link && link[0]) ? link : "?");
+    }
     else if (strcmp(cmd, "info") == 0)
     {
         struct json_object *info = NULL;
@@ -2564,6 +2571,7 @@ wassup_cmd_help(void)
     wassup_printf("  create [\"<name>\" <phone|jid> [more...]]");
     wassup_printf("                       Create a group, or open a guided form");
     wassup_printf("  join <link>          Join a group from a chat.whatsapp.com link");
+    wassup_printf("  invite [-reset]      Show the group invite link, or reset it");
     wassup_printf("  add [<phone|jid> ...]");
     wassup_printf("                       Add members, or pick from contacts");
     wassup_printf("  remove <phone|jid> [more...]");
@@ -3199,6 +3207,31 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 json_object_object_add(request, "chat",
                                        json_object_new_string(chat->jid));
                 wassup_request_participants(request, argc, argv, 2);
+                wassup_request_send(wassup_account, request);
+            }
+        }
+    }
+    else if (weechat_strcasecmp(cmd, "invite") == 0)
+    {
+        chat = wassup_command_chat(buffer);
+        if (!chat || !chat->kind || strcmp(chat->kind, "group") != 0)
+        {
+            wassup_error("run this in a group buffer");
+        }
+        else if (argc >= 3 && weechat_strcasecmp(argv[2], "-reset") != 0)
+        {
+            wassup_error("usage: /cwassup invite [-reset]");
+        }
+        else
+        {
+            request = wassup_request_new(wassup_account, "invite");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
+                if (argc >= 3)
+                    json_object_object_add(request, "text",
+                                           json_object_new_string("reset"));
                 wassup_request_send(wassup_account, request);
             }
         }
@@ -4138,7 +4171,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|contacts|syncstate|open|"
-        "history|more [count]|search [-all] <text>|resync|reparse|create|join <link>|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|clear|"
+        "history|more [count]|search [-all] <text>|resync|reparse|create|join <link>|invite [-reset]|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|clear|"
         "send|reply <text>|edit|forward|download|pin|unpin|info|export|delete|react [emoji] [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
@@ -4158,6 +4191,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "reparse:      Re-parse stored raw messages locally\n"
         "create:       Create a group, or open the guided form\n"
         "join:         Join a group from a chat.whatsapp.com link\n"
+        "invite:       Show the group invite link; -reset revokes the old one\n"
         "add:          Add members to the current group, or open the contact picker\n"
         "remove:       Remove members from the current group\n"
         "promote:      Make members group admins\n"
@@ -4192,7 +4226,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|contacts|syncstate|open|"
-        "history|more|search|resync|reparse|create|join|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|clear|"
+        "history|more|search|resync|reparse|create|join|invite|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|clear|"
         "send|reply|edit|forward|download|pin|unpin|info|export|delete|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 

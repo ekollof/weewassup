@@ -125,6 +125,18 @@ func TestJoinGroupValidation(t *testing.T) {
 	}
 }
 
+func TestGroupInviteLinkRejectsNonGroup(t *testing.T) {
+	a := &App{mock: true}
+	if _, err := a.GroupInviteLink(context.Background(),
+		"a@s.whatsapp.net", false); err == nil {
+		t.Fatal("direct chat accepted as a group")
+	}
+	if _, err := a.GroupInviteLink(context.Background(),
+		"12345-67890@g.us", false); err == nil {
+		t.Fatal("mock group invite unexpectedly succeeded")
+	}
+}
+
 func TestUpdateGroupRejectsNonGroup(t *testing.T) {
 	a := &App{}
 	if _, err := a.UpdateGroup(context.Background(), "123@s.whatsapp.net",
