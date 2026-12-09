@@ -17,9 +17,9 @@ click-to-open, reactions, edits/deletes, view-once markers, group system
 messages (live and in history), group management, sending quoted replies and
 forwards, mention rendering/highlights, read-only WhatsApp channels, presence
 for focused direct chats, mute/archive sync, disappearing-message expiry,
-local history search, link preview titles, message pinning, chat info, and
-offline re-parsing are implemented. Typing uses WeeChat's built-in typing
-plugin.
+local history search, link preview titles, message pinning, chat info, chat
+export, and offline re-parsing are implemented. Typing uses WeeChat's built-in
+typing plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -117,6 +117,7 @@ Logout / unlink:
 | `/cwassup contacts` | Pick a contact and start/open a direct chat |
 | `/cwassup syncstate` | Force a full replay of deleted/muted/archived chat state |
 | `/cwassup info` | Show chat type, flags, disappearing timer and group details |
+| `/cwassup export` | Write the current chat transcript to `$XDG_DATA_HOME/weewassup/exports` |
 | `/cwassup open [<name\|jid\|phone>]` | Open a chat; picker when empty or ambiguous |
 | `/cwassup history [count]` | Load local history into the current chat |
 | `/cwassup more [count]` | Load older local history (up to 1000 messages) |
@@ -327,6 +328,10 @@ that would hammer the phone. Per-chat history repair still happens on focus
 when sender metadata is missing, and `/cwassup resync` remains manual.
 `/cwassup syncstate` forces a full app-state replay to clean up state that
 changed before this handling existed.
+
+`/cwassup export` writes the current chat's local history to a timestamped
+text file under `$XDG_DATA_HOME/weewassup/exports` (mode 0600). Each message
+includes its timestamp, sender, text, local file path and reactions.
 
 ## Media
 

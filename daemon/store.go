@@ -668,6 +668,36 @@ ORDER BY ts DESC LIMIT ?`, chat, limit)
 	return out, rows.Err()
 }
 
+// AllMessages returns every stored message for a chat, oldest first.
+func (s *Store) AllMessages(chat string) ([]Message, error) {
+	rows, err := s.db.Query(`
+SELECT chat, id, sender, sender_name, ts, text, from_me, is_group,
+       media_kind, media_path, media_mime, media_name, media_size, `+
+		reactionSummarySQL+`
+FROM messages m WHERE chat = ?
+  AND (m.expires_at = 0 OR
+       m.expires_at > CAST(strftime('%s','now') AS INTEGER))
+ORDER BY ts ASC, rowid ASC`, chat)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		var fromMe, isGroup int
+		if err := rows.Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS,
+			&m.Text, &fromMe, &isGroup, &m.MediaKind, &m.MediaPath,
+			&m.MediaMIME, &m.MediaName, &m.MediaSize, &m.Reactions); err != nil {
+			return nil, err
+		}
+		m.FromMe = fromMe != 0
+		m.IsGroup = isGroup != 0
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) SetChatName(jid, name string) error {
 	if name == "" {
 		return nil

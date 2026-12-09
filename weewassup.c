@@ -1311,6 +1311,13 @@ wassup_handle_response(struct json_object *obj)
             free(entries);
         }
     }
+    else if (strcmp(cmd, "export") == 0)
+    {
+        const char *path = wassup_jstr(obj, "name");
+
+        wassup_printf("%sexported chat to %s", weechat_prefix("network"),
+                      (path && path[0]) ? path : "?");
+    }
     else if (strcmp(cmd, "info") == 0)
     {
         struct json_object *info = NULL;
@@ -2386,6 +2393,7 @@ wassup_cmd_help(void)
     wassup_printf("  download             Pick stored media and download it");
     wassup_printf("  pin | unpin          Pin or unpin a message for everyone");
     wassup_printf("  info                 Show chat type, flags and group details");
+    wassup_printf("  export               Write the current chat to a local text file");
     wassup_printf("  delete               Pick one of your messages and revoke it");
     wassup_printf("  react <emoji> [id]   React to a message (default: latest)");
     wassup_printf("  unreact [id]         Remove your reaction");
@@ -3255,6 +3263,24 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             }
         }
     }
+    else if (weechat_strcasecmp(cmd, "export") == 0)
+    {
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+        }
+        else
+        {
+            request = wassup_request_new(wassup_account, "export");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
+                wassup_request_send(wassup_account, request);
+            }
+        }
+    }
     else if (weechat_strcasecmp(cmd, "contacts") == 0)
     {
         request = wassup_request_new(wassup_account, "contacts");
@@ -3751,7 +3777,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|contacts|syncstate|open|"
         "history|more [count]|search [-all] <text>|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
-        "send|reply <text>|edit|forward|download|pin|unpin|info|delete|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
+        "send|reply <text>|edit|forward|download|pin|unpin|info|export|delete|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
         "disconnect:   Drop the websocket but keep the paired session\n"
@@ -3789,6 +3815,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "pin:          Pin a message for everyone\n"
         "unpin:        Unpin a message for everyone\n"
         "info:         Show chat type, flags and group details\n"
+        "export:       Write the current chat to a local text file\n"
         "delete:       Pick one of your messages and revoke it\n"
         "react:        React to a message (default: latest)\n"
         "unreact:      Remove your reaction (default: latest)\n"
@@ -3802,7 +3829,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|contacts|syncstate|open|"
         "history|more|search|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
-        "send|reply|edit|forward|download|pin|unpin|info|delete|react|unreact|upload|read|quit|debug|version|help",
+        "send|reply|edit|forward|download|pin|unpin|info|export|delete|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 
     weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);

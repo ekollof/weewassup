@@ -639,6 +639,41 @@ func TestContactsMock(t *testing.T) {
 	}
 }
 
+func TestExportChat(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	chat := "a@s.whatsapp.net"
+	if err := s.UpsertChat(Chat{JID: chat, Name: "Alice", Kind: "dm"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []Message{
+		{Chat: chat, ID: "m1", Sender: chat, SenderName: "Alice", TS: 100, Text: "hello"},
+		{Chat: chat, ID: "m2", Sender: "me@s.whatsapp.net", SenderName: "me", TS: 200, Text: "hi", FromMe: true},
+	} {
+		if _, err := s.InsertMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{store: s, stateDir: t.TempDir()}
+	path, err := a.ExportChat(chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{"Chat: Alice", "hello", "me", "hi"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("export missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {
