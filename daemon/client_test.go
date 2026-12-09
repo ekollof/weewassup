@@ -43,10 +43,19 @@ func TestExtractText(t *testing.T) {
 					{DisplayName: proto.String("Bob")},
 				},
 			},
-		}, "[contacts: Team +1]"},
+		}, "[contacts: Team / Alice, Bob]"},
 		{"event", &waE2E.Message{
 			EventMessage: &waE2E.EventMessage{Name: proto.String("Street party")},
 		}, "[event: Street party]"},
+		{"poll", &waE2E.Message{
+			PollCreationMessage: &waE2E.PollCreationMessage{
+				Name: proto.String("Dinner?"),
+				Options: []*waE2E.PollCreationMessage_Option{
+					{OptionName: proto.String("Pizza")},
+					{OptionName: proto.String("Sushi")},
+				},
+			},
+		}, "[poll] Dinner? (Pizza / Sushi)"},
 		{"reaction", &waE2E.Message{
 			ReactionMessage: &waE2E.ReactionMessage{Text: proto.String("👍")},
 		}, ""},

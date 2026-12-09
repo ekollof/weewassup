@@ -766,30 +766,71 @@ func extractText(msg *waE2E.Message) string {
 		return "[contact: " + cm.GetDisplayName() + "]"
 	}
 	if ca := m.GetContactsArrayMessage(); ca != nil {
-		count := len(ca.GetContacts())
-		if ca.GetDisplayName() != "" {
-			return fmt.Sprintf("[contacts: %s +%d]", ca.GetDisplayName(), count-1)
+		names := make([]string, 0, 3)
+		for i, c := range ca.GetContacts() {
+			if i >= 3 {
+				break
+			}
+			if c.GetDisplayName() != "" {
+				names = append(names, c.GetDisplayName())
+			}
 		}
-		return fmt.Sprintf("[contacts: %d]", count)
+		label := "[contacts"
+		if ca.GetDisplayName() != "" {
+			label += ": " + ca.GetDisplayName()
+		}
+		if len(names) > 0 {
+			if ca.GetDisplayName() != "" {
+				label += " / "
+			} else {
+				label += ": "
+			}
+			label += strings.Join(names, ", ")
+			if len(ca.GetContacts()) > len(names) {
+				label += fmt.Sprintf(" +%d", len(ca.GetContacts())-len(names))
+			}
+		}
+		return label + "]"
 	}
 	if ll := m.GetLiveLocationMessage(); ll != nil {
-		return mediaText("[live location]", ll.GetCaption())
+		label := "[live location]"
+		if ll.GetCaption() != "" {
+			label += " " + ll.GetCaption()
+		}
+		if ll.GetDegreesLatitude() != 0 || ll.GetDegreesLongitude() != 0 {
+			label += fmt.Sprintf(" https://maps.google.com/?q=%.6f,%.6f",
+				ll.GetDegreesLatitude(), ll.GetDegreesLongitude())
+		}
+		return label
 	}
 	if gi := m.GetGroupInviteMessage(); gi != nil {
-		return "[group invite: " + gi.GetGroupName() + "]"
+		label := "[group invite: " + gi.GetGroupName() + "]"
+		if gi.GetCaption() != "" {
+			label += " " + gi.GetCaption()
+		}
+		return label
 	}
 	if ev := m.GetEventMessage(); ev != nil {
-		if ev.GetIsCanceled() {
-			return "[event cancelled: " + ev.GetName() + "]"
-		}
-		return "[event: " + ev.GetName() + "]"
+		return eventSummary(ev)
 	}
 	if pr := m.GetProductMessage(); pr != nil {
-		return "[product: " + pr.GetProduct().GetTitle() + "]"
+		p := pr.GetProduct()
+		label := "[product"
+		if p.GetTitle() != "" {
+			label += ": " + p.GetTitle()
+		}
+		if price := formatAmount(p.GetPriceAmount1000(), p.GetCurrencyCode()); price != "" {
+			label += " " + price
+		}
+		return label + "]"
 	}
 	if om := m.GetOrderMessage(); om != nil {
-		return fmt.Sprintf("[order: %s, %d item(s)]", om.GetOrderTitle(),
-			om.GetItemCount())
+		label := fmt.Sprintf("[order: %s, %d item(s)",
+			om.GetOrderTitle(), om.GetItemCount())
+		if total := formatAmount(om.GetTotalAmount1000(), om.GetTotalCurrencyCode()); total != "" {
+			label += ", " + total
+		}
+		return label + "]"
 	}
 	if m.GetInvoiceMessage() != nil {
 		return "[invoice]"
@@ -802,10 +843,10 @@ func extractText(msg *waE2E.Message) string {
 		return "[" + kind + "]"
 	}
 	if pr := m.GetPollResultSnapshotMessage(); pr != nil {
-		return "[poll results: " + pr.GetName() + "]"
+		return pollResults(pr)
 	}
 	if pr := m.GetPollResultSnapshotMessageV3(); pr != nil {
-		return "[poll results: " + pr.GetName() + "]"
+		return pollResults(pr)
 	}
 	if msg := m.GetCommentMessage(); msg != nil {
 		if inner := extractText(msg.GetMessage()); inner != "" {
@@ -838,22 +879,154 @@ func extractText(msg *waE2E.Message) string {
 	if m.GetPinInChatMessage() != nil {
 		return "[pinned message]"
 	}
-	if m.GetPollCreationMessage() != nil || m.GetPollCreationMessageV2() != nil ||
-		m.GetPollCreationMessageV3() != nil || m.GetPollUpdateMessage() != nil ||
-		m.GetPollCreationMessageV4() != nil || m.GetPollCreationMessageV5() != nil ||
-		m.GetPollCreationMessageV6() != nil {
-		return "[poll]"
+	if p := m.GetPollCreationMessage(); p != nil {
+		return pollSummary(p)
 	}
-	if m.GetButtonsMessage() != nil || m.GetButtonsResponseMessage() != nil ||
-		m.GetListMessage() != nil || m.GetListResponseMessage() != nil ||
-		m.GetTemplateMessage() != nil || m.GetInteractiveMessage() != nil ||
-		m.GetInteractiveResponseMessage() != nil {
+	if p := m.GetPollCreationMessageV2(); p != nil {
+		return pollSummary(p)
+	}
+	if p := m.GetPollCreationMessageV3(); p != nil {
+		return pollSummary(p)
+	}
+	if p := m.GetPollCreationMessageV4(); p != nil {
+		return extractText(p.GetMessage())
+	}
+	if p := m.GetPollCreationMessageV5(); p != nil {
+		return pollSummary(p)
+	}
+	if p := m.GetPollCreationMessageV6(); p != nil {
+		return pollSummary(p)
+	}
+	if m.GetPollUpdateMessage() != nil {
+		return "[poll vote]"
+	}
+	if im := m.GetInteractiveMessage(); im != nil {
+		text := firstNonEmpty(im.GetBody().GetText(),
+			im.GetHeader().GetTitle(), im.GetFooter().GetText())
+		if text != "" {
+			return "[interactive] " + text
+		}
 		return "[interactive message]"
+	}
+	if ir := m.GetInteractiveResponseMessage(); ir != nil {
+		if text := ir.GetBody().GetText(); text != "" {
+			return "[interactive reply] " + text
+		}
+		return "[interactive reply]"
+	}
+	if bm := m.GetButtonsMessage(); bm != nil {
+		text := firstNonEmpty(bm.GetContentText(), bm.GetFooterText())
+		if text != "" {
+			return "[buttons] " + text
+		}
+		return "[buttons]"
+	}
+	if br := m.GetButtonsResponseMessage(); br != nil {
+		if text := br.GetSelectedDisplayText(); text != "" {
+			return "[button reply] " + text
+		}
+		return "[button reply]"
+	}
+	if lm := m.GetListMessage(); lm != nil {
+		text := firstNonEmpty(lm.GetTitle(), lm.GetDescription())
+		if text != "" {
+			return "[list] " + text
+		}
+		return "[list]"
+	}
+	if lr := m.GetListResponseMessage(); lr != nil {
+		if text := lr.GetTitle(); text != "" {
+			return "[list reply] " + text
+		}
+		return "[list reply]"
+	}
+	if tm := m.GetTemplateMessage(); tm != nil {
+		if text := tm.GetHydratedTemplate().GetHydratedContentText(); text != "" {
+			return "[template] " + text
+		}
+		return "[template]"
+	}
+	if tr := m.GetTemplateButtonReplyMessage(); tr != nil {
+		if text := tr.GetSelectedDisplayText(); text != "" {
+			return "[button reply] " + text
+		}
+		return "[button reply]"
 	}
 	if label := fallbackMessageLabel(m); label != "" {
 		return label
 	}
 	return ""
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func pollSummary(p *waE2E.PollCreationMessage) string {
+	label := "[poll] " + p.GetName()
+	var options []string
+	for i, o := range p.GetOptions() {
+		if i >= 6 {
+			break
+		}
+		if o.GetOptionName() != "" {
+			options = append(options, o.GetOptionName())
+		}
+	}
+	if len(options) > 0 {
+		label += " (" + strings.Join(options, " / ") + ")"
+	}
+	return label
+}
+
+func pollResults(p *waE2E.PollResultSnapshotMessage) string {
+	label := "[poll results: " + p.GetName() + "]"
+	var votes []string
+	for i, v := range p.GetPollVotes() {
+		if i >= 6 {
+			break
+		}
+		votes = append(votes, fmt.Sprintf("%s=%d", v.GetOptionName(),
+			v.GetOptionVoteCount()))
+	}
+	if len(votes) > 0 {
+		label += " " + strings.Join(votes, ", ")
+	}
+	return label
+}
+
+func eventSummary(ev *waE2E.EventMessage) string {
+	label := "[event: " + ev.GetName()
+	if ts := ev.GetStartTime(); ts > 0 {
+		when := time.Unix(ts, 0)
+		if ts > 1_000_000_000_000 {
+			when = time.UnixMilli(ts)
+		}
+		label += " @ " + when.Local().Format("2006-01-02 15:04")
+	}
+	if loc := ev.GetLocation().GetName(); loc != "" {
+		label += " @ " + loc
+	}
+	label += "]"
+	if ev.GetIsCanceled() {
+		return "[event cancelled: " + ev.GetName() + "]"
+	}
+	return label
+}
+
+func formatAmount(amount1000 int64, currency string) string {
+	if amount1000 <= 0 {
+		return ""
+	}
+	if currency == "" {
+		return fmt.Sprintf("%.2f", float64(amount1000)/1000)
+	}
+	return fmt.Sprintf("%.2f %s", float64(amount1000)/1000, currency)
 }
 
 // fallbackMessageLabel names the first non-wrapper field still set on a
