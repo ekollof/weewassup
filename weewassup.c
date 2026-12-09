@@ -373,7 +373,7 @@ wassup_handle_message(struct json_object *obj)
     if (!chat)
         return;
 
-    if (!from_me)
+    if (!from_me && !(sender_name && strcmp(sender_name, "system") == 0))
     {
         if (id)
             wassup_set_string(&chat->last_in_id, id);

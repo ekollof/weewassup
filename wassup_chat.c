@@ -947,7 +947,8 @@ wassup_chat_history_tick(const void *pointer, void *data, int remaining_calls)
         if (media_path && media_path[0])
             wassup_chat_print_media(chat, media_path, media_mime, media_name,
                                     media_size);
-        if (!from_me && id && ts >= chat->last_in_ts)
+        if (!from_me && id && ts >= chat->last_in_ts &&
+            !(sender_name && strcmp(sender_name, "system") == 0))
         {
             free(chat->last_in_id);
             chat->last_in_id = strdup(id);
