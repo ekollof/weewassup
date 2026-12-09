@@ -8,6 +8,7 @@
 #include <weechat/weechat-plugin.h>
 
 #include "weewassup.h"
+#include "wassup_emoji.h"
 #include "wassup_preview.h"
 
 static struct t_gui_buffer *wassup_chat_buffer_create(struct t_wassup_chat *chat);
@@ -592,6 +593,7 @@ void
 wassup_chat_send_text(struct t_wassup_chat *chat, const char *text)
 {
     struct json_object *request;
+    char *expanded;
 
     if (!chat || !text || !text[0])
         return;
@@ -601,13 +603,19 @@ wassup_chat_send_text(struct t_wassup_chat *chat, const char *text)
         wassup_error("not connected to WhatsApp");
         return;
     }
+    expanded = wassup_emoji_replace(text);
     request = wassup_request_new(chat->account, "send");
     if (!request)
+    {
+        free(expanded);
         return;
+    }
     json_object_object_add(request, "chat", json_object_new_string(chat->jid));
-    json_object_object_add(request, "text", json_object_new_string(text));
+    json_object_object_add(request, "text",
+                           json_object_new_string(expanded ? expanded : text));
     if (wassup_request_send(chat->account, request) != 0)
         wassup_error("failed to send message");
+    free(expanded);
 }
 
 void
@@ -666,6 +674,7 @@ void
 wassup_chat_send_edit(struct t_wassup_chat *chat, const char *text)
 {
     struct json_object *request;
+    char *expanded;
 
     if (!chat || !chat->edit_id || !text || !text[0])
         return;
@@ -675,22 +684,29 @@ wassup_chat_send_edit(struct t_wassup_chat *chat, const char *text)
         wassup_error("not connected to WhatsApp");
         return;
     }
+    expanded = wassup_emoji_replace(text);
     request = wassup_request_new(chat->account, "edit");
     if (!request)
+    {
+        free(expanded);
         return;
+    }
     json_object_object_add(request, "chat", json_object_new_string(chat->jid));
-    json_object_object_add(request, "text", json_object_new_string(text));
+    json_object_object_add(request, "text",
+                           json_object_new_string(expanded ? expanded : text));
     json_object_object_add(request, "message_id",
                            json_object_new_string(chat->edit_id));
     if (wassup_request_send(chat->account, request) != 0)
         wassup_error("failed to edit message");
     wassup_chat_clear_edit_target(chat);
+    free(expanded);
 }
 
 void
 wassup_chat_send_reply(struct t_wassup_chat *chat, const char *text)
 {
     struct json_object *request;
+    char *expanded;
 
     if (!chat || !chat->reply_to_id || !text || !text[0])
         return;
@@ -700,11 +716,16 @@ wassup_chat_send_reply(struct t_wassup_chat *chat, const char *text)
         wassup_error("not connected to WhatsApp");
         return;
     }
+    expanded = wassup_emoji_replace(text);
     request = wassup_request_new(chat->account, "reply");
     if (!request)
+    {
+        free(expanded);
         return;
+    }
     json_object_object_add(request, "chat", json_object_new_string(chat->jid));
-    json_object_object_add(request, "text", json_object_new_string(text));
+    json_object_object_add(request, "text",
+                           json_object_new_string(expanded ? expanded : text));
     json_object_object_add(request, "message_id",
                            json_object_new_string(chat->reply_to_id));
     if (chat->reply_to_sender && chat->reply_to_sender[0])
@@ -713,6 +734,7 @@ wassup_chat_send_reply(struct t_wassup_chat *chat, const char *text)
     if (wassup_request_send(chat->account, request) != 0)
         wassup_error("failed to send reply");
     wassup_chat_clear_reply_target(chat);
+    free(expanded);
 }
 
 void

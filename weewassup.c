@@ -16,6 +16,7 @@
 #include <weechat/weechat-plugin.h>
 
 #include "weewassup.h"
+#include "wassup_emoji.h"
 #include "wassup_form.h"
 #include "wassup_picker.h"
 #include "wassup_preview.h"
@@ -3308,15 +3309,19 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         }
         else
         {
+            char *expanded;
+
             wassup_chat_clear_reply_target(chat);
             wassup_chat_clear_edit_target(chat);
+            expanded = wassup_emoji_replace(argv_eol[2]);
             request = wassup_request_new(wassup_account, "reply");
             if (request)
             {
                 json_object_object_add(request, "chat",
                                        json_object_new_string(chat->jid));
-                json_object_object_add(request, "text",
-                                       json_object_new_string(argv_eol[2]));
+                json_object_object_add(
+                    request, "text",
+                    json_object_new_string(expanded ? expanded : argv_eol[2]));
                 json_object_object_add(request, "message_id",
                                        json_object_new_string(chat->last_in_id));
                 if (chat->last_in_sender && chat->last_in_sender[0])
@@ -3325,6 +3330,7 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                         json_object_new_string(chat->last_in_sender));
                 wassup_request_send(wassup_account, request);
             }
+            free(expanded);
         }
     }
     else if (weechat_strcasecmp(cmd, "edit") == 0)
@@ -3549,12 +3555,17 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         request = wassup_request_new(wassup_account, add ? "react" : "unreact");
         if (request)
         {
+            char *expanded = add ? wassup_emoji_replace(argv[2]) : NULL;
+
             json_object_object_add(request, "chat", json_object_new_string(chat->jid));
             if (add)
-                json_object_object_add(request, "text", json_object_new_string(argv[2]));
+                json_object_object_add(
+                    request, "text",
+                    json_object_new_string(expanded ? expanded : argv[2]));
             if (argc > id_arg)
                 json_object_object_add(request, "message_id", json_object_new_string(argv[id_arg]));
             wassup_request_send(wassup_account, request);
+            free(expanded);
         }
     }
     else if (weechat_strcasecmp(cmd, "upload") == 0)
@@ -3597,8 +3608,13 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             json_object_object_add(request, "path",
                                    json_object_new_string(file));
             if (argc >= 4)
-                json_object_object_add(request, "caption",
-                                       json_object_new_string(argv_eol[3]));
+            {
+                char *expanded = wassup_emoji_replace(argv_eol[3]);
+                json_object_object_add(
+                    request, "caption",
+                    json_object_new_string(expanded ? expanded : argv_eol[3]));
+                free(expanded);
+            }
             wassup_request_send(wassup_account, request);
         }
     }
@@ -3946,6 +3962,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
 
     wassup_server_buffer_create(wassup_account);
     wassup_chat_hook_switch();
+    wassup_emoji_load();
     weechat_hook_signal("typing_self_typing", &wassup_typing_self_cb, NULL, NULL);
     weechat_hook_signal("typing_self_paused", &wassup_typing_self_cb, NULL, NULL);
     weechat_hook_signal("typing_self_cleared", &wassup_typing_self_cb, NULL, NULL);
@@ -4066,6 +4083,7 @@ weechat_plugin_end(struct t_weechat_plugin *plugin)
     wassup_unbind_nick_click();
     wassup_picker_shutdown();
     wassup_form_shutdown();
+    wassup_emoji_unload();
     weechat_key_unbind("mouse", "@chat(weewassup.*):button1");
     if (wassup_message_timer)
     {
