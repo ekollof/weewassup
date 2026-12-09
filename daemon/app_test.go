@@ -314,6 +314,33 @@ func TestExpireMessages(t *testing.T) {
 	}
 }
 
+func TestSetExpiration(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if err := s.UpsertChat(Chat{JID: "123@s.whatsapp.net", Name: "Alice", Kind: "dm"}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{mock: true, store: s}
+	ctx := context.Background()
+	if seconds, label, err := a.SetExpiration(ctx, "123@s.whatsapp.net", "24h"); err != nil ||
+		seconds != 86400 || label != "1d" {
+		t.Fatalf("SetExpiration(24h) = %d, %q, %v", seconds, label, err)
+	}
+	if got := s.ChatExpiration("123@s.whatsapp.net"); got != 86400 {
+		t.Fatalf("ChatExpiration() = %d", got)
+	}
+	if seconds, label, err := a.SetExpiration(ctx, "123@s.whatsapp.net", "off"); err != nil ||
+		seconds != 0 || label != "off" {
+		t.Fatalf("SetExpiration(off) = %d, %q, %v", seconds, label, err)
+	}
+	if _, _, err := a.SetExpiration(ctx, "123@s.whatsapp.net", "5m"); err == nil {
+		t.Fatal("unsupported timer accepted")
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

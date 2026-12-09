@@ -747,6 +747,19 @@ wassup_handle_response(struct json_object *obj)
         wassup_printf("%sforgot local history for %s",
                       weechat_prefix("network"), jid ? jid : "chat");
     }
+    else if (strcmp(cmd, "expire") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+        const char *name = wassup_jstr(obj, "name");
+        struct t_wassup_chat *chat = wassup_chat_search(wassup_account, jid);
+
+        wassup_printf("%sdisappearing messages in %s: %s",
+                      weechat_prefix("network"),
+                      chat ? ((chat->name && chat->name[0]) ? chat->name
+                                                           : chat->jid)
+                           : (jid ? jid : "chat"),
+                      (name && name[0]) ? name : "off");
+    }
     else if (strcmp(cmd, "version") == 0)
     {
         const char *version = wassup_jstr(obj, "version");
@@ -1334,6 +1347,7 @@ wassup_cmd_help(void)
     wassup_printf("  demote <phone|jid> [more...]");
     wassup_printf("                       Remove admin rights from members");
     wassup_printf("  leave -yes           Leave the current group");
+    wassup_printf("  expire <timer>       Set disappearing messages (off|24h|7d|90d)");
     wassup_printf("  forget -yes          Remove local history (phone unchanged)");
     wassup_printf("  send <text>          Send text to the current chat");
     wassup_printf("  reply <text>         Reply to the latest incoming message");
@@ -1684,6 +1698,35 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             {
                 json_object_object_add(request, "chat",
                                        json_object_new_string(chat->jid));
+                wassup_request_send(wassup_account, request);
+            }
+        }
+    }
+    else if (weechat_strcasecmp(cmd, "expire") == 0)
+    {
+        chat = wassup_command_chat(buffer);
+        if (!chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer");
+        }
+        else if (chat->kind && strcmp(chat->kind, "channel") == 0)
+        {
+            wassup_error("WhatsApp channels are read-only");
+        }
+        else if (argc < 3)
+        {
+            wassup_error("usage: /cwassup expire "
+                         "<off|24h|7d|90d>");
+        }
+        else
+        {
+            request = wassup_request_new(wassup_account, "expire");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
+                json_object_object_add(request, "text",
+                                       json_object_new_string(argv[2]));
                 wassup_request_send(wassup_account, request);
             }
         }
@@ -2147,7 +2190,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|resync|reparse|create|add|remove|promote|demote|leave|forget|"
+        "history|resync|reparse|create|add|remove|promote|demote|leave|expire|forget|"
         "send|reply <text>|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
@@ -2167,6 +2210,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "promote:      Make members group admins\n"
         "demote:       Remove admin rights from members\n"
         "leave -yes:   Leave the current group\n"
+        "expire:       Set disappearing messages (off, 24h, 7d, 90d)\n"
         "forget -yes:  Remove this chat and its media from local history only\n"
         "send:         Send text to the current chat\n"
         "reply:        Reply to the latest incoming message\n"
@@ -2181,7 +2225,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|resync|reparse|create|add|remove|promote|demote|leave|forget|"
+        "history|resync|reparse|create|add|remove|promote|demote|leave|expire|forget|"
         "send|reply|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 

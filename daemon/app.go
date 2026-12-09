@@ -338,6 +338,15 @@ func (a *App) handle(c *wsClient, req request) {
 	case "leave":
 		resp.Chat = req.Chat
 		err = a.LeaveGroup(ctx, req.Chat)
+	case "expire":
+		resp.Chat = req.Chat
+		var seconds int64
+		var label string
+		seconds, label, err = a.SetExpiration(ctx, req.Chat, req.Text)
+		resp.Updated = int(seconds)
+		if err == nil {
+			resp.Name = label
+		}
 	case "forget":
 		resp.Chat = req.Chat
 		err = a.ForgetChat(ctx, req.Chat)

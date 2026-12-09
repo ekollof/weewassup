@@ -122,6 +122,7 @@ Logout / unlink:
 | `/cwassup promote <phone\|jid> [...]` | Make members group admins |
 | `/cwassup demote <phone\|jid> [...]` | Remove admin rights from members |
 | `/cwassup leave -yes` | Leave the current group |
+| `/cwassup expire <off\|24h\|7d\|90d>` | Set the chat's disappearing-message timer |
 | `/cwassup forget [<name\|jid>] -yes` | Remove a chat and its media from local history only |
 | `/cwassup send <text>` | Send text to the current chat |
 | `/cwassup reply <text>` | Reply to the latest incoming message in the current chat |
@@ -174,11 +175,12 @@ offline and last-seen state appear in the buffer title. WhatsApp privacy
 settings can hide last seen; the title then only shows online or offline.
 
 Disappearing-message timers are learned from incoming messages and group
-setting changes. Expired messages and their media are removed from local
-history within about 30 seconds, and an open buffer reloads without them.
-Outgoing messages in a disappearing chat carry the same timer. Messages stored
-before this support was added have no expiry metadata, so they are not
-retroactively removed.
+setting changes. `/cwassup expire <off|24h|7d|90d>` sets the timer for the
+current chat. Expired messages and their media are removed from local history
+within about 30 seconds, and an open buffer reloads without them. Outgoing
+messages in a disappearing chat carry the same timer. Messages stored before
+this support was added have no expiry metadata, so they are not retroactively
+removed.
 
 ## Group management
 

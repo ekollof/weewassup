@@ -1,12 +1,17 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -56,6 +61,39 @@ func (a *App) applyChatExpiration(chat string, seconds int64) {
 
 func (a *App) chatExpiration(chat string) int64 {
 	return a.store.ChatExpiration(chat)
+}
+
+// SetExpiration changes the disappearing-message timer for a chat.
+func (a *App) SetExpiration(ctx context.Context, chat, value string) (int64, string, error) {
+	jid, err := parseRecipientJID(chat)
+	if err != nil {
+		return 0, "", err
+	}
+	if jid.Server == types.NewsletterServer {
+		return 0, "", fmt.Errorf("WhatsApp channels are read-only")
+	}
+	value = strings.TrimSpace(value)
+	timer, ok := whatsmeow.ParseDisappearingTimerString(value)
+	if !ok {
+		return 0, "", fmt.Errorf("use off, 24h, 7d or 90d")
+	}
+	seconds := int64(timer.Seconds())
+	label := "off"
+	if seconds > 0 {
+		label = formatTimer(uint32(seconds))
+	}
+	if a.mock {
+		a.applyChatExpiration(chat, seconds)
+		return seconds, label, nil
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return 0, "", errNotPaired
+	}
+	if err := a.cli.SetDisappearingTimer(ctx, jid, timer, time.Now()); err != nil {
+		return 0, "", err
+	}
+	a.applyChatExpiration(chat, seconds)
+	return seconds, label, nil
 }
 
 // applyEphemeralSetting records a DM disappearing-timer change and prints the
