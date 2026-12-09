@@ -948,9 +948,62 @@ wassup_chat_update_reactions(struct t_wassup_chat *chat, const char *id,
 }
 
 void
+wassup_chat_update_status(struct t_wassup_chat *chat, const char *id,
+                          int status)
+{
+    struct t_hdata *hbuf, *hlines, *hline, *hdata;
+    struct t_hashtable *update;
+    void *lines, *line;
+    char tag[160];
+    const char *prefix = status >= 1 ? "me ✓✓" : "me ✓";
+
+    if (!chat || !chat->buffer || !wassup_message_tag(tag, sizeof(tag), id))
+        return;
+    hbuf = weechat_hdata_get("buffer");
+    hlines = weechat_hdata_get("lines");
+    hline = weechat_hdata_get("line");
+    hdata = weechat_hdata_get("line_data");
+    if (!hbuf || !hlines || !hline || !hdata)
+        return;
+    lines = weechat_hdata_pointer(hbuf, chat->buffer, "own_lines");
+    if (!lines)
+        return;
+    update = weechat_hashtable_new(1, WEECHAT_HASHTABLE_STRING,
+                                   WEECHAT_HASHTABLE_STRING, NULL, NULL);
+    if (!update)
+        return;
+    weechat_hashtable_set(update, "prefix", prefix);
+    for (line = weechat_hdata_pointer(hlines, lines, "last_line"); line;
+         line = weechat_hdata_pointer(hline, line, "prev_line"))
+    {
+        void *data = weechat_hdata_pointer(hline, line, "data");
+        int j, count;
+
+        if (!data)
+            continue;
+        count = weechat_hdata_integer(hdata, data, "tags_count");
+        for (j = 0; j < count; j++)
+        {
+            char key[32];
+            const char *value;
+
+            snprintf(key, sizeof(key), "%d|tags_array", j);
+            value = weechat_hdata_string(hdata, data, key);
+            if (value && strcmp(value, tag) == 0)
+            {
+                weechat_hdata_update(hdata, data, update);
+                break;
+            }
+        }
+    }
+    weechat_hashtable_free(update);
+}
+
+void
 wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
                   const char *sender_name, const char *text, const char *id,
-                  const char *reactions, int history, int mentions_me)
+                  const char *reactions, int history, int mentions_me,
+                  int status)
 {
     char nick[128];
     char tags[256];
@@ -971,9 +1024,11 @@ wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
     if (!history)
         weechat_buffer_set(chat->buffer, "hidden", "0");
 
-    snprintf(nick, sizeof(nick), "%s",
-             from_me ? "me" : ((sender_name && sender_name[0])
-                                   ? sender_name : "unknown"));
+    if (from_me)
+        snprintf(nick, sizeof(nick), "%s", status >= 1 ? "me ✓✓" : "me ✓");
+    else
+        snprintf(nick, sizeof(nick), "%s",
+                 (sender_name && sender_name[0]) ? sender_name : "unknown");
     wassup_sanitize_nick(nick);
     wassup_utf8_trim(nick);
 
@@ -1297,7 +1352,8 @@ wassup_chat_history_tick(const void *pointer, void *data, int remaining_calls)
         if (!text || !text[0])
             continue;
         wassup_chat_print(chat, ts, from_me, sender_name, text, id,
-                          wassup_jstr(m, "reactions"), 1, mentions_me);
+                          wassup_jstr(m, "reactions"), 1, mentions_me,
+                          (int)wassup_jll(m, "status", 0));
         if (media_path && media_path[0])
             wassup_chat_print_media(chat, media_path, media_mime, media_name,
                                     media_size);

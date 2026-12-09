@@ -18,8 +18,9 @@ messages (live and in history), group management, sending quoted replies and
 forwards, mention rendering/highlights, read-only WhatsApp channels, presence
 for focused direct chats, mute/archive sync, disappearing-message expiry,
 local history search, link preview titles, weemoji shortcode expansion, message
-pinning, chat info, chat export, server-buffer presence nicklist, and offline
-re-parsing are implemented. Typing uses WeeChat's built-in typing plugin.
+pinning, chat info, chat export, read receipts in direct chats,
+server-buffer presence nicklist, and offline re-parsing are implemented.
+Typing uses WeeChat's built-in typing plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -328,6 +329,9 @@ and expired messages are excluded from the picker.
 WhatsApp's pin/unpin-for-everyone protocol message. Pin duration is whatever
 the official clients use for that chat; the plugin does not draw a separate
 pin marker locally.
+
+Sent messages show `me ✓`; delivered and read receipts in direct chats update
+them to `me ✓✓`. Group receipts are not aggregated into ticks.
 
 Messages carrying a link preview append a short `[link: title]` (or the
 description when no title exists) after the message text. Titles are collapsed

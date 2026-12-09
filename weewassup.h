@@ -118,9 +118,12 @@ void wassup_chat_update(struct t_wassup_account *account,
                         int unread, long long last_ts);
 void wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
                        const char *sender_name, const char *text, const char *id,
-                       const char *reactions, int history, int mentions_me);
+                       const char *reactions, int history, int mentions_me,
+                       int status);
 void wassup_chat_update_reactions(struct t_wassup_chat *chat, const char *id,
                                   const char *text, const char *reactions);
+void wassup_chat_update_status(struct t_wassup_chat *chat, const char *id,
+                               int status);
 void wassup_chat_set_typing(struct t_wassup_chat *chat, const char *nick,
                             const char *state);
 void wassup_chat_reset_typing(struct t_wassup_chat *chat);

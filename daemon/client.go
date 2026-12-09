@@ -935,6 +935,8 @@ func (a *App) handleEvent(raw any) {
 		a.onPresence(evt)
 	case *events.DeleteChat, *events.ClearChat:
 		a.handleChatState(evt)
+	case *events.Receipt:
+		a.onReceipt(evt)
 	case *events.Mute:
 		a.applyMute(evt)
 	case *events.Archive:
@@ -968,6 +970,37 @@ func (a *App) applyEdit(evt *events.Message) {
 	a.hub.broadcast(eventMessageChanged{
 		Event: "message_changed", Chat: chat, ID: evt.Info.ID, Kind: "edit",
 	})
+}
+
+// onReceipt advances sent DM messages to delivered/read.
+func (a *App) onReceipt(evt *events.Receipt) {
+	if evt == nil || (evt.Chat.Server != types.DefaultUserServer &&
+		evt.Chat.Server != types.HiddenUserServer) {
+		return
+	}
+	status := 0
+	switch evt.Type {
+	case types.ReceiptTypeDelivered:
+		status = 1
+	case types.ReceiptTypeRead:
+		status = 2
+	default:
+		return
+	}
+	chat := evt.Chat.String()
+	for _, id := range evt.MessageIDs {
+		changed, err := a.store.SetMessageStatus(chat, string(id), status)
+		if err != nil {
+			log.Printf("receipt %s/%s: %v", chat, id, err)
+			continue
+		}
+		if changed {
+			a.hub.broadcast(eventMessageStatus{
+				Event: "message_status", Chat: chat, ID: string(id),
+				Status: status,
+			})
+		}
+	}
 }
 
 // applyDelete marks a revoked message as deleted.

@@ -22,6 +22,7 @@ type Message struct {
 	FromMe     bool   `json:"from_me"`
 	IsGroup    bool   `json:"is_group"`
 	MentionsMe bool   `json:"mentions_me,omitempty"`
+	Status     int    `json:"status,omitempty"`
 	Reactions  string `json:"reactions,omitempty"`
 
 	MediaKind string `json:"media_kind,omitempty"`
@@ -125,6 +126,7 @@ CREATE TABLE IF NOT EXISTS reactions (
 		{"media_name", "TEXT NOT NULL DEFAULT ''"},
 		{"media_size", "INTEGER NOT NULL DEFAULT 0"},
 		{"mentions_me", "INTEGER NOT NULL DEFAULT 0"},
+		{"status", "INTEGER NOT NULL DEFAULT 0"},
 		{"expires_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"raw_message", "BLOB"},
 	} {
@@ -186,11 +188,11 @@ func (s *Store) insertMessageTx(ex execer, m Message) (bool, error) {
 INSERT OR IGNORE INTO messages
     (chat, id, sender, sender_name, ts, text, from_me, is_group,
      media_kind, media_path, media_mime, media_name, media_size,
-     mentions_me, expires_at, raw_message)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     mentions_me, status, expires_at, raw_message)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.Chat, m.ID, m.Sender, m.SenderName, m.TS, m.Text, boolInt(m.FromMe), boolInt(m.IsGroup),
 		m.MediaKind, m.MediaPath, m.MediaMIME, m.MediaName, m.MediaSize,
-		boolInt(m.MentionsMe), m.ExpiresAt, m.Raw)
+		boolInt(m.MentionsMe), m.Status, m.ExpiresAt, m.Raw)
 	if err != nil {
 		return false, err
 	}
@@ -214,11 +216,12 @@ SET text = ?,
     media_size = CASE WHEN media_path = '' AND ? > 0 THEN ? ELSE media_size END,
     mentions_me = MAX(mentions_me, ?),
     expires_at = MAX(expires_at, ?),
+    status = MAX(status, ?),
     raw_message = CASE WHEN length(?) > 0 THEN ? ELSE raw_message END
 WHERE chat = ? AND id = ? AND text = ?`,
 			m.Text, m.MediaKind, m.MediaMIME, m.MediaName, m.MediaSize, m.MediaSize,
-			boolInt(m.MentionsMe), m.ExpiresAt, m.Raw, m.Raw, m.Chat, m.ID,
-			unsupportedMessageText)
+			boolInt(m.MentionsMe), m.ExpiresAt, m.Status, m.Raw, m.Raw, m.Chat,
+			m.ID, unsupportedMessageText)
 		return false, err
 	}
 	kind := "dm"
@@ -727,7 +730,7 @@ func (s *Store) messages(chat string, limit int, before int64, copiesOnly, downl
 	                       AND (sender_name = chat OR
 	                            sender_name = substr(chat, 1, instr(chat, '@') - 1))
 	                  THEN '' ELSE sender_name END,
-	             ts, text, from_me, is_group, mentions_me, expires_at,
+	             ts, text, from_me, is_group, mentions_me, status, expires_at,
 	             media_kind, media_path, media_mime, media_name, media_size, ` + reactionSummarySQL + `
 	      FROM messages m WHERE chat = ?
 	        AND (m.expires_at = 0 OR
@@ -755,7 +758,7 @@ func (s *Store) messages(chat string, limit int, before int64, copiesOnly, downl
 		var m Message
 		var fromMe, isGroup, mentionsMe int
 		if err := rows.Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS,
-			&m.Text, &fromMe, &isGroup, &mentionsMe, &m.ExpiresAt,
+			&m.Text, &fromMe, &isGroup, &mentionsMe, &m.Status, &m.ExpiresAt,
 			&m.MediaKind, &m.MediaPath, &m.MediaMIME, &m.MediaName,
 			&m.MediaSize, &m.Reactions); err != nil {
 			return nil, err
@@ -898,6 +901,25 @@ func (s *Store) SetMessageTextForce(chat, id, text string, mentions bool) error 
 UPDATE messages SET text = ?, mentions_me = MAX(mentions_me, ?)
 WHERE chat = ? AND id = ?`, text, boolInt(mentions), chat, id)
 	return err
+}
+
+// SetMessageStatus advances a sent message to delivered/read. It returns true
+// when the stored status changed.
+func (s *Store) SetMessageStatus(chat, id string, status int) (bool, error) {
+	if chat == "" || id == "" || status <= 0 {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`
+UPDATE messages SET status = MAX(status, ?)
+WHERE chat = ? AND id = ? AND from_me = 1 AND status < ?`,
+		status, chat, id, status)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // SetMessageEdit replaces both the display text and the raw protobuf so a

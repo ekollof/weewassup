@@ -697,6 +697,34 @@ func TestUnresolvedChatName(t *testing.T) {
 	}
 }
 
+func TestReceiptStatus(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	chat := "a@s.whatsapp.net"
+	if _, err := s.InsertMessage(Message{
+		Chat: chat, ID: "m1", TS: 1, Text: "sent", FromMe: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{store: s, hub: newHub()}
+	a.onReceipt(&events.Receipt{
+		MessageSource: types.MessageSource{Chat: types.NewJID("a", types.DefaultUserServer)},
+		MessageIDs:    []types.MessageID{"m1"},
+		Type:          types.ReceiptTypeRead,
+	})
+	msgs, err := s.Messages(chat, 10, 0)
+	if err != nil || len(msgs) != 1 || msgs[0].Status != 2 {
+		t.Fatalf("receipt status = %+v, %v", msgs, err)
+	}
+	changed, err := s.SetMessageStatus(chat, "m1", 1)
+	if err != nil || changed {
+		t.Fatalf("status regression changed=%v err=%v", changed, err)
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

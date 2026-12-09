@@ -430,7 +430,8 @@ wassup_handle_message(struct json_object *obj)
         chat->last_in_ts = ts;
     }
     wassup_chat_print(chat, ts, from_me, sender_name, text, id,
-                      wassup_jstr(obj, "reactions"), 0, mentions_me);
+                      wassup_jstr(obj, "reactions"), 0, mentions_me,
+                      (int)wassup_jll(obj, "status", 0));
     if (media_path && media_path[0])
         wassup_chat_print_media(chat, media_path, media_mime, media_name,
                                 media_size);
@@ -2120,6 +2121,16 @@ wassup_handle_event(struct json_object *obj, const char *event)
             wassup_chat_set_presence(chat, text);
             wassup_server_nicklist_refresh(wassup_account);
         }
+    }
+    else if (strcmp(event, "message_status") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+        const char *id = wassup_jstr(obj, "id");
+        int status = (int)wassup_jll(obj, "status", 0);
+        struct t_wassup_chat *chat =
+            wassup_chat_search(wassup_account, jid);
+
+        wassup_chat_update_status(chat, id, status);
     }
     else if (strcmp(event, "chat_deleted") == 0)
     {
