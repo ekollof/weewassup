@@ -98,6 +98,30 @@ wassup_jbool(struct json_object *obj, const char *key)
 }
 
 static void
+wassup_trim_whitespace(char *s)
+{
+    size_t len;
+    char *start;
+
+    if (!s)
+        return;
+    start = s;
+    while (*start == ' ' || *start == '\t' || *start == '\n' || *start == '\r')
+        start++;
+    if (start != s)
+        memmove(s, start, strlen(start) + 1);
+    len = strlen(s);
+    while (len > 0)
+    {
+        char c = s[len - 1];
+
+        if (c != ' ' && c != '\t' && c != '\n' && c != '\r')
+            break;
+        s[--len] = '\0';
+    }
+}
+
+static void
 wassup_sanitize_text(char *s)
 {
     if (!s)
@@ -2995,7 +3019,11 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
     }
     else if (weechat_strcasecmp(cmd, "open") == 0)
     {
-        wassup_cmd_open_pick(argc >= 3 ? argv_eol[2] : NULL);
+        char *needle = (argc >= 3) ? strdup(argv_eol[2]) : NULL;
+
+        wassup_trim_whitespace(needle);
+        wassup_cmd_open_pick(needle);
+        free(needle);
     }
     else if (weechat_strcasecmp(cmd, "search") == 0)
     {
@@ -4097,6 +4125,58 @@ wassup_unbind_nick_click(void)
     }
 }
 
+static void
+wassup_completion_add(struct t_gui_completion *completion, const char *text)
+{
+    char *copy;
+    size_t i, len;
+
+    if (!text || !text[0])
+        return;
+    copy = strdup(text);
+    if (!copy)
+        return;
+    len = strlen(copy);
+    for (i = 0; i < len; i++)
+    {
+        unsigned char c = (unsigned char)copy[i];
+
+        if (c < 32 || c == 127)
+            copy[i] = ' ';
+    }
+    wassup_utf8_fix(copy);
+    wassup_trim_whitespace(copy);
+    if (copy[0])
+        weechat_completion_list_add(completion, copy, 0,
+                                    WEECHAT_LIST_POS_SORT);
+    free(copy);
+}
+
+static int
+wassup_chats_complete_cb(const void *pointer, void *data,
+                         const char *completion_item,
+                         struct t_gui_buffer *buffer,
+                         struct t_gui_completion *completion)
+{
+    struct t_wassup_chat *chat;
+
+    (void)pointer;
+    (void)data;
+    (void)completion_item;
+    (void)buffer;
+    if (!wassup_account)
+        return WEECHAT_RC_OK;
+    for (chat = wassup_account->chats; chat; chat = chat->next_chat)
+    {
+        if (chat->name && chat->name[0])
+            wassup_completion_add(completion, chat->name);
+        if (chat->jid && chat->jid[0] &&
+            (!chat->name || strcmp(chat->name, chat->jid) != 0))
+            wassup_completion_add(completion, chat->jid);
+    }
+    return WEECHAT_RC_OK;
+}
+
 int
 weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
 {
@@ -4153,8 +4233,11 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "Open a WhatsApp chat from the server nicklist",
         "nick",
         "nick: nicklist entry name",
-        "nick",
+        "%(nicks)",
         &wassup_nick_cb, NULL, NULL);
+
+    weechat_hook_completion("wassup_chats", "WhatsApp chat names and JIDs",
+                            &wassup_chats_complete_cb, NULL, NULL);
 
     weechat_hook_command(
         "cwassup-picker-nav",
@@ -4225,9 +4308,56 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "help:         This help\n"
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
-        "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|contacts|syncstate|open|"
-        "history|more|search|resync|reparse|create|join|invite|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|clear|"
-        "send|reply|edit|forward|download|pin|unpin|info|export|delete|react|unreact|upload|read|quit|debug|version|help",
+        "connect"
+        " || reconnect"
+        " || disconnect"
+        " || logout -yes"
+        " || pair"
+        " || status"
+        " || chats"
+        " || names"
+        " || contacts"
+        " || syncstate"
+        " || open %(wassup_chats)"
+        " || history"
+        " || more"
+        " || search -all"
+        " || resync"
+        " || reparse"
+        " || create"
+        " || join"
+        " || invite -reset"
+        " || add"
+        " || remove"
+        " || promote"
+        " || demote"
+        " || members"
+        " || leave -yes"
+        " || expire off|24h|7d|90d"
+        " || mute 8h|1d|1w|forever"
+        " || unmute"
+        " || archive"
+        " || unarchive"
+        " || forget %(wassup_chats)|-yes"
+        " || clear -yes"
+        " || send"
+        " || reply"
+        " || edit"
+        " || forward"
+        " || download"
+        " || pin"
+        " || unpin"
+        " || info"
+        " || export"
+        " || delete"
+        " || react"
+        " || unreact"
+        " || upload %(filename)"
+        " || read"
+        " || quit"
+        " || debug"
+        " || version"
+        " || help",
         &wassup_command_cb, NULL, NULL);
 
     wassup_bind_nick_click();
