@@ -353,7 +353,7 @@ func (a *App) handleEvent(raw any) {
 
 // applyEdit updates an existing message after an edit event.
 func (a *App) applyEdit(evt *events.Message) {
-	text := extractText(evt.Message)
+	text := a.messageText(evt.Message)
 	if text == "" || text == unsupportedMessageText {
 		return
 	}
@@ -422,7 +422,7 @@ func (a *App) onMessage(evt *events.Message) {
 		return
 	}
 	viewOnce := evt.IsViewOnce || isViewOnce(evt.RawMessage)
-	text := extractText(evt.Message)
+	text := a.messageText(evt.Message)
 	if viewOnce {
 		text = viewOnceText(text)
 	}
@@ -584,7 +584,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				continue
 			}
 			viewOnce := isViewOnce(wm.GetMessage())
-			text := extractText(wm.GetMessage())
+			text := a.messageText(wm.GetMessage())
 			if viewOnce {
 				text = viewOnceText(text)
 			}
@@ -792,6 +792,93 @@ func unwrapContent(msg *waE2E.Message) *waE2E.Message {
 		}
 	}
 	return msg
+}
+
+// messageText renders a message body, including a quoted reply prefix when
+// the message carries one. Quote text is truncated so one reply cannot flood
+// several lines of the chat buffer.
+func (a *App) messageText(msg *waE2E.Message) string {
+	text := extractText(msg)
+	if text == "" {
+		return ""
+	}
+	ci := replyContext(msg)
+	if ci == nil {
+		return text
+	}
+	quoted := oneLine(extractText(ci.GetQuotedMessage()))
+	if quoted == "" {
+		quoted = "[message]"
+	}
+	if runes := []rune(quoted); len(runes) > 80 {
+		quoted = string(runes[:80]) + "…"
+	}
+	from := ci.GetParticipant()
+	if jid, err := parseJID(from); err == nil {
+		if a != nil && a.cli != nil && jid == a.cli.Store.GetJID() {
+			from = "me"
+		} else if a != nil {
+			if name := a.displayName(jid, ""); name != "" {
+				from = name
+			}
+		}
+	}
+	if from == "" {
+		return "[reply: " + quoted + "] " + text
+	}
+	return "[reply to " + from + ": " + quoted + "] " + text
+}
+
+// replyContext returns the context info of a message that quotes another one.
+func replyContext(msg *waE2E.Message) *waE2E.ContextInfo {
+	m := unwrapContent(msg)
+	if m == nil {
+		return nil
+	}
+	var ci *waE2E.ContextInfo
+	switch {
+	case m.GetExtendedTextMessage() != nil:
+		ci = m.GetExtendedTextMessage().GetContextInfo()
+	case m.GetImageMessage() != nil:
+		ci = m.GetImageMessage().GetContextInfo()
+	case m.GetVideoMessage() != nil:
+		ci = m.GetVideoMessage().GetContextInfo()
+	case m.GetAudioMessage() != nil:
+		ci = m.GetAudioMessage().GetContextInfo()
+	case m.GetDocumentMessage() != nil:
+		ci = m.GetDocumentMessage().GetContextInfo()
+	case m.GetStickerMessage() != nil:
+		ci = m.GetStickerMessage().GetContextInfo()
+	case m.GetContactMessage() != nil:
+		ci = m.GetContactMessage().GetContextInfo()
+	case m.GetContactsArrayMessage() != nil:
+		ci = m.GetContactsArrayMessage().GetContextInfo()
+	case m.GetLocationMessage() != nil:
+		ci = m.GetLocationMessage().GetContextInfo()
+	case m.GetLiveLocationMessage() != nil:
+		ci = m.GetLiveLocationMessage().GetContextInfo()
+	case m.GetGroupInviteMessage() != nil:
+		ci = m.GetGroupInviteMessage().GetContextInfo()
+	case m.GetEventMessage() != nil:
+		ci = m.GetEventMessage().GetContextInfo()
+	case m.GetPollCreationMessage() != nil:
+		ci = m.GetPollCreationMessage().GetContextInfo()
+	case m.GetPollCreationMessageV2() != nil:
+		ci = m.GetPollCreationMessageV2().GetContextInfo()
+	case m.GetPollCreationMessageV3() != nil:
+		ci = m.GetPollCreationMessageV3().GetContextInfo()
+	}
+	if ci == nil {
+		return nil
+	}
+	if ci.GetQuotedMessage() == nil && ci.GetStanzaID() == "" {
+		return nil
+	}
+	return ci
+}
+
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func extractText(msg *waE2E.Message) string {

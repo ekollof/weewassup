@@ -460,7 +460,7 @@ func (a *App) Reparse(chat string, limit int) (int, error) {
 		if err := proto.Unmarshal(stored.Raw, &msg); err != nil {
 			continue
 		}
-		text := extractText(&msg)
+		text := a.messageText(&msg)
 		if text == "" || text == stored.Text || text == unsupportedMessageText {
 			continue
 		}

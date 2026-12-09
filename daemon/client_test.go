@@ -105,6 +105,32 @@ func TestViewOnceText(t *testing.T) {
 	}
 }
 
+func TestMessageTextQuote(t *testing.T) {
+	a := &App{}
+	quoted := func(quotedText string) *waE2E.Message {
+		return &waE2E.Message{
+			ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text: proto.String("answer"),
+				ContextInfo: &waE2E.ContextInfo{
+					StanzaID:      proto.String("orig"),
+					Participant:   proto.String("123@s.whatsapp.net"),
+					QuotedMessage: &waE2E.Message{Conversation: proto.String(quotedText)},
+				},
+			},
+		}
+	}
+	if got := a.messageText(quoted("question")); got != "[reply to 123: question] answer" {
+		t.Fatalf("messageText() = %q", got)
+	}
+	long := a.messageText(quoted(strings.Repeat("x", 200)))
+	if !strings.HasPrefix(long, "[reply to 123: "+strings.Repeat("x", 80)+"…] ") {
+		t.Fatalf("long quote not truncated: %q", long)
+	}
+	if got := a.messageText(&waE2E.Message{Conversation: proto.String("plain")}); got != "plain" {
+		t.Fatalf("plain messageText() = %q", got)
+	}
+}
+
 func TestHistoryStubText(t *testing.T) {
 	cases := []struct {
 		kind   string
