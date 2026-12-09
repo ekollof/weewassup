@@ -126,7 +126,7 @@ Logout / unlink:
 | `/cwassup resync [count]` | Re-fetch recent history from the phone; repairs sender names |
 | `/cwassup reparse [-all] [count]` | Re-run the parser over stored raw protobufs |
 | `/cwassup create ["<name>" <phone\|jid> ...]` | Create a group, or open a guided form when arguments are missing |
-| `/cwassup add <phone\|jid> [...]` | Add members to the current group |
+| `/cwassup add [<phone\|jid> ...]` | Add members, or pick from contacts when no arguments |
 | `/cwassup remove <phone\|jid> [...]` | Remove members from the current group |
 | `/cwassup promote <phone\|jid> [...]` | Make members group admins |
 | `/cwassup demote <phone\|jid> [...]` | Remove admin rights from members |
@@ -235,9 +235,10 @@ a new message arrives or `/cwassup open` is used. `/cwassup archive` and
 buffer to use it. With no arguments (or only a name) it opens a guided form:
 enter the name, then comma-separated participants, and type `:submit`.
 `:edit N`, `:review`, `:clear` and `:cancel` work at the form prompt. In a group
-buffer, `/cwassup add`, `remove`, `promote` and `demote` take one or more phone
-numbers or JIDs, and `/cwassup leave -yes` leaves the group. Phone numbers may
-be entered with spaces or a leading `+`. `/cwassup members` opens a picker of
+buffer, `/cwassup add`, `remove`, `promote` and
+`demote` take one or more phone numbers or JIDs; `/cwassup add` with no
+arguments opens the contacts picker instead. `/cwassup leave -yes` leaves the
+group. Phone numbers may be entered with spaces or a leading `+`. `/cwassup members` opens a picker of
 participants with owner/admin/member roles; selecting someone opens a second
 picker with the allowed actions. Changes made from the phone still appear as
 grey system lines.

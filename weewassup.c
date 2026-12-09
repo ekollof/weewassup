@@ -899,6 +899,35 @@ wassup_react_target_cb(const struct wassup_picker_entry *entry, void *data)
                        &wassup_react_emoji_cb, NULL, NULL);
 }
 
+static int wassup_contacts_add_mode;
+static char wassup_add_chat[256];
+
+static void
+wassup_add_contact_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    struct json_object *request;
+    struct json_object *participants;
+
+    (void)data;
+    if (!entry || !entry->value[0] || !wassup_add_chat[0])
+        return;
+    request = wassup_request_new(wassup_account, "add");
+    if (!request)
+        return;
+    json_object_object_add(request, "chat",
+                           json_object_new_string(wassup_add_chat));
+    participants = json_object_new_array();
+    if (participants)
+    {
+        json_object_array_add(participants,
+                              json_object_new_string(entry->value));
+        json_object_object_add(request, "participants", participants);
+    }
+    wassup_request_send(wassup_account, request);
+    wassup_printf("%sadding %s to the group", weechat_prefix("network"),
+                  entry->label);
+}
+
 static void
 wassup_handle_response(struct json_object *obj)
 {
@@ -1357,9 +1386,14 @@ wassup_handle_response(struct json_object *obj)
             }
             if (count == 0)
                 wassup_printf("%sno contacts found", weechat_prefix("network"));
-            else if (!wassup_picker_open("contacts", "Start a chat", entries,
-                                         count, &wassup_open_select_cb, NULL,
-                                         NULL))
+            else if (!wassup_picker_open(
+                         "contacts",
+                         wassup_contacts_add_mode ? "Add a group member"
+                                                  : "Start a chat",
+                         entries, count,
+                         wassup_contacts_add_mode ? &wassup_add_contact_cb
+                                                  : &wassup_open_select_cb,
+                         NULL, NULL))
                 wassup_error("could not open the contacts picker");
             free(entries);
         }
@@ -2511,8 +2545,8 @@ wassup_cmd_help(void)
     wassup_printf("  reparse [count]      Re-parse stored raw messages locally");
     wassup_printf("  create [\"<name>\" <phone|jid> [more...]]");
     wassup_printf("                       Create a group, or open a guided form");
-    wassup_printf("  add <phone|jid> [more...]");
-    wassup_printf("                       Add members to the current group");
+    wassup_printf("  add [<phone|jid> ...]");
+    wassup_printf("                       Add members, or pick from contacts");
     wassup_printf("  remove <phone|jid> [more...]");
     wassup_printf("                       Remove members from the current group");
     wassup_printf("  promote <phone|jid> [more...]");
@@ -3108,6 +3142,15 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         {
             wassup_error("run this in a group buffer");
         }
+        else if (argc < 3 && strcmp(action, "add") == 0)
+        {
+            wassup_contacts_add_mode = 1;
+            snprintf(wassup_add_chat, sizeof(wassup_add_chat), "%s",
+                     chat->jid);
+            request = wassup_request_new(wassup_account, "contacts");
+            if (request)
+                wassup_request_send(wassup_account, request);
+        }
         else if (argc < 3)
         {
             wassup_error("usage: /cwassup %s <phone|jid> [more...]", action);
@@ -3452,6 +3495,7 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
     }
     else if (weechat_strcasecmp(cmd, "contacts") == 0)
     {
+        wassup_contacts_add_mode = 0;
         request = wassup_request_new(wassup_account, "contacts");
         if (request)
         {
@@ -4077,7 +4121,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "resync:       Re-fetch recent history from the phone\n"
         "reparse:      Re-parse stored raw messages locally\n"
         "create:       Create a group, or open the guided form\n"
-        "add:          Add members to the current group\n"
+        "add:          Add members to the current group, or open the contact picker\n"
         "remove:       Remove members from the current group\n"
         "promote:      Make members group admins\n"
         "demote:       Remove admin rights from members\n"
