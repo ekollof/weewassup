@@ -201,13 +201,12 @@ Focusing a direct chat also subscribes to that contact's presence. Online,
 offline and last-seen state appear in the buffer title. WhatsApp privacy
 settings can hide last seen; the title then only shows online or offline.
 
-The server buffer nicklist shows direct contacts whose presence is known,
-grouped into Online and Offline. On connect the daemon subscribes to presence
-for up to 15 recent direct chats, paced to avoid flooding WhatsApp; other
-contacts are learned when their chat is focused. The prefix shows `●` online,
-`◐` known last seen, and `○` offline. Clicking a nick opens that WhatsApp chat;
-on other buffers the normal `/query <nick>` behaviour is preserved. The
-original mouse binding is restored when the plugin unloads.
+The server buffer nicklist lists known direct chats. Presence is learned on
+connect for up to 15 recent chats, paced to avoid flooding WhatsApp, and for
+chats you focus. Prefixes are `●` online, `◐` known last seen, `○` offline and
+`·` unknown. Clicking a nick opens that WhatsApp chat; on other buffers the
+normal `/query <nick>` behaviour is preserved. The original mouse binding is
+restored when the plugin unloads.
 
 Disappearing-message timers are learned from incoming messages and group
 setting changes. `/cwassup expire <off|24h|7d|90d>` sets the timer for the

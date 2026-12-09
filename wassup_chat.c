@@ -1493,24 +1493,41 @@ wassup_server_nicklist_refresh(struct t_wassup_account *account)
     if (!account || !account->server_buffer)
         return;
     weechat_nicklist_remove_all(account->server_buffer);
-    for (pass = 1; pass >= 0; pass--)
+    for (pass = 2; pass >= 0; pass--)
     {
         online = 0;
         offline = 0;
         for (chat = account->chats; chat; chat = chat->next_chat)
         {
-            if (!chat->kind || strcmp(chat->kind, "dm") != 0 ||
-                chat->online < 0)
+            int state;
+
+            if (!chat->kind || strcmp(chat->kind, "dm") != 0)
                 continue;
-            if (chat->online)
+            state = chat->online > 0 ? 2 : (chat->online == 0 ? 1 : 0);
+            if (state != pass)
+                continue;
+            if (pass == 2)
                 online++;
-            else
+            else if (pass == 1)
                 offline++;
         }
-        if ((pass && online == 0) || (!pass && offline == 0))
+        if ((pass == 2 && online == 0) || (pass == 1 && offline == 0))
             continue;
+        if (pass == 0)
+        {
+            int unknown = 0;
+
+            for (chat = account->chats; chat; chat = chat->next_chat)
+                if (chat->kind && strcmp(chat->kind, "dm") == 0 &&
+                    chat->online < 0)
+                    unknown++;
+            if (unknown == 0)
+                continue;
+        }
         group = weechat_nicklist_add_group(
-            account->server_buffer, NULL, pass ? "Online" : "Offline",
+            account->server_buffer, NULL,
+            pass == 2 ? "000|Online"
+                      : (pass == 1 ? "001|Offline" : "002|Unknown"),
             "default", 1);
         if (!group)
             continue;
@@ -1521,29 +1538,38 @@ wassup_server_nicklist_refresh(struct t_wassup_account *account)
             const char *prefix_color;
             const char *nick_color;
             char clean[128];
+            int state;
 
-            if (!chat->kind || strcmp(chat->kind, "dm") != 0 ||
-                chat->online < 0 || (chat->online ? 1 : 0) != pass)
+            if (!chat->kind || strcmp(chat->kind, "dm") != 0)
+                continue;
+            state = chat->online > 0 ? 2 : (chat->online == 0 ? 1 : 0);
+            if (state != pass)
                 continue;
             name = (chat->name && chat->name[0]) ? chat->name : chat->jid;
             snprintf(clean, sizeof(clean), "%s", name ? name : "?");
             wassup_utf8_fix(clean);
             wassup_utf8_trim(clean);
-            if (chat->online)
+            if (pass == 2)
             {
                 prefix = "●";
                 prefix_color = "green";
                 nick_color = "cyan";
             }
-            else if (chat->last_seen > 0)
+            else if (pass == 1 && chat->last_seen > 0)
             {
                 prefix = "◐";
                 prefix_color = "yellow";
                 nick_color = "darkgray";
             }
-            else
+            else if (pass == 1)
             {
                 prefix = "○";
+                prefix_color = "darkgray";
+                nick_color = "darkgray";
+            }
+            else
+            {
+                prefix = "·";
                 prefix_color = "darkgray";
                 nick_color = "darkgray";
             }
@@ -1576,7 +1602,7 @@ wassup_server_buffer_create(struct t_wassup_account *account)
     weechat_buffer_set(buffer, "short_name", "wa");
     weechat_buffer_set(buffer, "title", "WhatsApp");
     weechat_buffer_set(buffer, "nicklist", "1");
-    weechat_buffer_set(buffer, "nicklist_display_groups", "1");
+    weechat_buffer_set(buffer, "nicklist_display_groups", "0");
     account->server_buffer = buffer;
     wassup_server_nicklist_refresh(account);
     return buffer;
