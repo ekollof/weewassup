@@ -4177,10 +4177,114 @@ wassup_chats_complete_cb(const void *pointer, void *data,
     return WEECHAT_RC_OK;
 }
 
+struct t_wassup_command_completion
+{
+    const char *name;
+    const char *args; /* completion template for arguments after the name */
+};
+
+/* Tab completion is generated from this table. Add a command here (and in
+ * wassup_command_cb) and its name and argument completions appear without
+ * touching the hook_command template. */
+static const struct t_wassup_command_completion wassup_command_completions[] = {
+    {"connect", NULL},
+    {"reconnect", NULL},
+    {"disconnect", NULL},
+    {"logout", "-yes"},
+    {"pair", NULL},
+    {"status", NULL},
+    {"chats", NULL},
+    {"names", NULL},
+    {"contacts", NULL},
+    {"syncstate", NULL},
+    {"open", "%(wassup_chats)"},
+    {"history", NULL},
+    {"more", NULL},
+    {"search", "-all"},
+    {"resync", NULL},
+    {"reparse", "-all"},
+    {"create", NULL},
+    {"join", NULL},
+    {"invite", "-reset"},
+    {"add", NULL},
+    {"remove", NULL},
+    {"promote", NULL},
+    {"demote", NULL},
+    {"members", NULL},
+    {"leave", "-yes"},
+    {"expire", "off|24h|7d|90d"},
+    {"mute", "8h|1d|1w|forever"},
+    {"unmute", NULL},
+    {"archive", NULL},
+    {"unarchive", NULL},
+    {"forget", "%(wassup_chats)|-yes"},
+    {"clear", "-yes"},
+    {"send", NULL},
+    {"reply", NULL},
+    {"edit", NULL},
+    {"forward", NULL},
+    {"download", NULL},
+    {"pin", NULL},
+    {"unpin", NULL},
+    {"info", NULL},
+    {"export", NULL},
+    {"delete", NULL},
+    {"react", NULL},
+    {"unreact", NULL},
+    {"upload", "%(filename)"},
+    {"read", NULL},
+    {"quit", NULL},
+    {"debug", NULL},
+    {"version", NULL},
+    {"help", NULL},
+};
+
+static char *
+wassup_build_command_completion(void)
+{
+    const size_t count = sizeof(wassup_command_completions) /
+                         sizeof(wassup_command_completions[0]);
+    size_t i, size = 1, used = 0;
+    char *completion;
+
+    for (i = 0; i < count; i++)
+    {
+        size += strlen(wassup_command_completions[i].name);
+        if (wassup_command_completions[i].args &&
+            wassup_command_completions[i].args[0])
+            size += 1 + strlen(wassup_command_completions[i].args);
+        if (i > 0)
+            size += 4; /* " || " */
+    }
+    completion = malloc(size);
+    if (!completion)
+        return NULL;
+    completion[0] = '\0';
+    for (i = 0; i < count; i++)
+    {
+        int written = snprintf(completion + used, size - used, "%s%s%s%s",
+                               (i > 0) ? " || " : "",
+                               wassup_command_completions[i].name,
+                               (wassup_command_completions[i].args &&
+                                wassup_command_completions[i].args[0])
+                                   ? " "
+                                   : "",
+                               (wassup_command_completions[i].args &&
+                                wassup_command_completions[i].args[0])
+                                   ? wassup_command_completions[i].args
+                                   : "");
+        if (written < 0)
+            break;
+        used += (size_t)written;
+    }
+    return completion;
+}
+
 int
 weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
 {
     struct t_config_option *history_count;
+    char *command_completion;
 
     (void)argc;
     (void)argv;
@@ -4250,6 +4354,8 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "up|down|enter|quit",
         &wassup_picker_nav_cb, NULL, NULL);
 
+    command_completion = wassup_build_command_completion();
+
     weechat_hook_command(
         "cwassup",
         "WhatsApp commands",
@@ -4308,57 +4414,9 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "help:         This help\n"
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
-        "connect"
-        " || reconnect"
-        " || disconnect"
-        " || logout -yes"
-        " || pair"
-        " || status"
-        " || chats"
-        " || names"
-        " || contacts"
-        " || syncstate"
-        " || open %(wassup_chats)"
-        " || history"
-        " || more"
-        " || search -all"
-        " || resync"
-        " || reparse"
-        " || create"
-        " || join"
-        " || invite -reset"
-        " || add"
-        " || remove"
-        " || promote"
-        " || demote"
-        " || members"
-        " || leave -yes"
-        " || expire off|24h|7d|90d"
-        " || mute 8h|1d|1w|forever"
-        " || unmute"
-        " || archive"
-        " || unarchive"
-        " || forget %(wassup_chats)|-yes"
-        " || clear -yes"
-        " || send"
-        " || reply"
-        " || edit"
-        " || forward"
-        " || download"
-        " || pin"
-        " || unpin"
-        " || info"
-        " || export"
-        " || delete"
-        " || react"
-        " || unreact"
-        " || upload %(filename)"
-        " || read"
-        " || quit"
-        " || debug"
-        " || version"
-        " || help",
+        command_completion ? command_completion : "help",
         &wassup_command_cb, NULL, NULL);
+    free(command_completion);
 
     wassup_bind_nick_click();
     weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);

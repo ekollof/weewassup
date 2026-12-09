@@ -105,8 +105,9 @@ Logout / unlink:
 
 ## Commands
 
-Tab completes `/cwassup` subcommands, chat names and JIDs for `open`/`forget`,
-fixed options such as `-yes` and `-reset`, and filenames after `upload`.
+Tab completion is generated from the command table: subcommands, chat names
+and JIDs for `open`/`forget`, fixed options such as `-yes` and `-reset`, and
+filenames after `upload`.
 
 | Command | Purpose |
 |---------|---------|
