@@ -16,8 +16,8 @@ video / audio / document download, file upload, `/icat` previews with
 click-to-open, reactions, edits/deletes, view-once markers, group system
 messages (live and in history), group management, sending quoted replies,
 mention rendering/highlights, read-only WhatsApp channels, presence for focused
-direct chats, disappearing-message expiry, and offline re-parsing are
-implemented. Typing uses WeeChat's built-in typing plugin.
+direct chats, mute sync, disappearing-message expiry, and offline re-parsing
+are implemented. Typing uses WeeChat's built-in typing plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -124,6 +124,8 @@ Logout / unlink:
 | `/cwassup demote <phone\|jid> [...]` | Remove admin rights from members |
 | `/cwassup leave -yes` | Leave the current group |
 | `/cwassup expire <off\|24h\|7d\|90d>` | Set the chat's disappearing-message timer |
+| `/cwassup mute [8h\|1d\|1w\|forever]` | Mute the current chat (default 8h) |
+| `/cwassup unmute` | Unmute the current chat |
 | `/cwassup forget [<name\|jid>] -yes` | Remove a chat and its media from local history only |
 | `/cwassup send <text>` | Send text to the current chat |
 | `/cwassup reply <text>` | Reply to the latest incoming message in the current chat |
@@ -182,6 +184,11 @@ within about 30 seconds, and an open buffer reloads without them. Outgoing
 messages in a disappearing chat carry the same timer. Messages stored before
 this support was added have no expiry metadata, so they are not retroactively
 removed.
+
+Mute state syncs both ways: mutes set on the phone stop WeeChat notifications,
+and `/cwassup mute [8h|1d|1w|forever]` or `/cwassup unmute` changes it from
+WeeChat. Muted chats still highlight direct mentions, and `/cwassup chats`
+marks them `[muted]`.
 
 ## Group management
 

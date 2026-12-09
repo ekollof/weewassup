@@ -130,18 +130,22 @@ func (a *App) runExpiryLoop() {
 }
 
 func (a *App) expireMessages() {
-	chats, paths, err := a.store.ExpireMessages(time.Now().Unix())
+	now := time.Now().Unix()
+	chats, paths, err := a.store.ExpireMessages(now)
 	if err != nil {
 		log.Printf("expire messages: %v", err)
-		return
 	}
 	for _, path := range paths {
 		if path != "" {
 			_ = os.Remove(path)
 		}
 	}
-	if len(chats) == 0 {
-		return
+	if len(chats) > 0 {
+		a.hub.broadcast(eventExpired{Event: "messages_expired", Chats: chats})
 	}
-	a.hub.broadcast(eventExpired{Event: "messages_expired", Chats: chats})
+	if unmuted, err := a.store.ExpiredMutes(now); err == nil {
+		for _, jid := range unmuted {
+			a.broadcastChat(jid)
+		}
+	}
 }

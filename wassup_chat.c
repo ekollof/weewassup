@@ -858,10 +858,19 @@ wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
     {
         snprintf(tags, sizeof(tags), "self_msg,no_highlight,no_notify");
     }
+    else if (mentions_me && chat->muted)
+    {
+        snprintf(tags, sizeof(tags),
+                 "notify_highlight,no_notify,wassup_mention");
+    }
     else if (mentions_me)
     {
         snprintf(tags, sizeof(tags),
                  "notify_message,notify_highlight,wassup_mention");
+    }
+    else if (chat->muted)
+    {
+        snprintf(tags, sizeof(tags), "no_highlight,no_notify");
     }
     else
     {

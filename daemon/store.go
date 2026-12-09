@@ -48,6 +48,7 @@ type Chat struct {
 
 	// ExpiresIn is the disappearing-message timer in seconds; 0 means off.
 	ExpiresIn int64 `json:"-"`
+	Muted     bool  `json:"muted,omitempty"`
 }
 
 // Store keeps local message history. WhatsApp does not provide an API to
@@ -130,6 +131,9 @@ CREATE TABLE IF NOT EXISTS reactions (
 		}
 	}
 	if err := s.ensureColumn("chats", "expires_in", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("chats", "muted_until", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 	return nil
@@ -310,12 +314,15 @@ func (s *Store) ClearUnread(jid string) error {
 	return err
 }
 
+const chatMutedSQL = `CASE WHEN muted_until = -1 OR
+    muted_until > CAST(strftime('%s','now') AS INTEGER) THEN 1 ELSE 0 END`
+
 func (s *Store) ListChats(limit int) ([]Chat, error) {
 	if limit <= 0 || limit > 2000 {
 		limit = 500
 	}
 	rows, err := s.db.Query(`
-SELECT jid, name, kind, unread, last_ts,
+SELECT jid, name, kind, unread, last_ts, `+chatMutedSQL+`,
        kind = 'group' AND EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender = chats.jid)
    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
@@ -329,12 +336,13 @@ ORDER BY last_ts DESC LIMIT ?`, limit)
 	var out []Chat
 	for rows.Next() {
 		var c Chat
-		var needs int
+		var needs, muted int
 		if err := rows.Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS,
-			&needs); err != nil {
+			&muted, &needs); err != nil {
 			return nil, err
 		}
 		c.NeedsSync = needs != 0
+		c.Muted = muted != 0
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -344,13 +352,13 @@ func (s *Store) Chat(jid string) (Chat, error) {
 	var c Chat
 	var needs int
 	err := s.db.QueryRow(`
-SELECT jid, name, kind, unread, last_ts, expires_in,
+SELECT jid, name, kind, unread, last_ts, expires_in, `+chatMutedSQL+`,
        kind = 'group' AND EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender = chats.jid)
    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender <> chats.jid)
 FROM chats WHERE jid = ?`, jid).
-		Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS, &c.ExpiresIn, &needs)
+		Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS, &c.ExpiresIn, &c.Muted, &needs)
 	c.NeedsSync = needs != 0
 	if err == sql.ErrNoRows {
 		return c, nil
@@ -428,6 +436,51 @@ func (s *Store) SetChatExpiration(jid string, seconds int64) error {
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`UPDATE chats SET expires_in = ? WHERE jid = ?`, seconds, jid)
 	return err
+}
+
+// SetChatMuted stores a mute end timestamp in seconds; -1 means forever and
+// 0 means unmuted.
+func (s *Store) SetChatMuted(jid string, until int64) error {
+	if jid == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE chats SET muted_until = ? WHERE jid = ?`, until, jid)
+	return err
+}
+
+// ExpiredMutes clears mutes whose time has passed and returns their chats.
+func (s *Store) ExpiredMutes(now int64) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+SELECT jid FROM chats
+WHERE muted_until > 0 AND muted_until <= ?`, now)
+	if err != nil {
+		return nil, err
+	}
+	var chats []string
+	for rows.Next() {
+		var jid string
+		if err := rows.Scan(&jid); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		chats = append(chats, jid)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if len(chats) == 0 {
+		return nil, nil
+	}
+	if _, err := s.db.Exec(`
+UPDATE chats SET muted_until = 0
+WHERE muted_until > 0 AND muted_until <= ?`, now); err != nil {
+		return nil, err
+	}
+	return chats, nil
 }
 
 // ChatExpiration returns the disappearing-message timer in seconds, or 0.
