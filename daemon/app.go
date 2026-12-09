@@ -18,6 +18,7 @@ import (
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
+	"google.golang.org/protobuf/proto"
 	_ "modernc.org/sqlite"
 )
 
@@ -316,6 +317,9 @@ func (a *App) handle(c *wsClient, req request) {
 		a.refreshSenderNames()
 	case "resync":
 		err = a.Resync(ctx, req.Chat, req.Limit)
+	case "reparse":
+		resp.Chat = req.Chat
+		resp.Updated, err = a.Reparse(req.Chat, req.Limit)
 	case "ping":
 	case "quit":
 		c.writeJSON(resp)
@@ -441,6 +445,31 @@ func (a *App) requestMessageCopies(ctx context.Context, chat types.JID, count in
 			log.Printf("failed to request message copies")
 		}
 	}
+}
+
+// Reparse re-runs the current text parser over stored raw protobufs. This
+// retroactively applies parser improvements to history already on disk.
+func (a *App) Reparse(chat string, limit int) (int, error) {
+	messages, err := a.store.RawMessages(chat, limit)
+	if err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, stored := range messages {
+		var msg waE2E.Message
+		if err := proto.Unmarshal(stored.Raw, &msg); err != nil {
+			continue
+		}
+		text := extractText(&msg)
+		if text == "" || text == stored.Text || text == unsupportedMessageText {
+			continue
+		}
+		if err := a.store.SetMessageTextForce(stored.Chat, stored.ID, text); err != nil {
+			continue
+		}
+		updated++
+	}
+	return updated, nil
 }
 
 func (a *App) history(chat string, limit int, before int64) ([]Message, error) {

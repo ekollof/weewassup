@@ -397,6 +397,10 @@ func (a *App) onMessage(evt *events.Message) {
 		Text:       text,
 		FromMe:     info.IsFromMe,
 		IsGroup:    isGroup,
+		Raw:        marshalRaw(evt.RawMessage),
+	}
+	if m.Raw == nil {
+		m.Raw = marshalRaw(evt.Message)
 	}
 	if m.ChatName == chat {
 		m.ChatName = ""
@@ -512,6 +516,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				continue
 			}
 			media := mediaRefFromMessage(wm.GetMessage())
+			raw := marshalRaw(wm.GetMessage())
 			var mediaKind, mediaMIME, mediaName string
 			var mediaSize int64
 			if media != nil {
@@ -560,6 +565,7 @@ func (a *App) ingestHistory(evt *events.HistorySync) {
 				MediaMIME:  mediaMIME,
 				MediaName:  mediaName,
 				MediaSize:  mediaSize,
+				Raw:        raw,
 			})
 		}
 		_ = a.store.UpsertChat(Chat{
@@ -635,6 +641,18 @@ func (a *App) displayName(jid types.JID, push string) string {
 }
 
 const unsupportedMessageText = "[unsupported message]"
+const maxRawMessageBytes = 256 << 10
+
+func marshalRaw(msg *waE2E.Message) []byte {
+	if msg == nil {
+		return nil
+	}
+	raw, err := proto.Marshal(msg)
+	if err != nil || len(raw) == 0 || len(raw) > maxRawMessageBytes {
+		return nil
+	}
+	return raw
+}
 
 func unsupportedFields(msg *waE2E.Message) string {
 	m := unwrapContent(msg).ProtoReflect()
@@ -747,16 +765,121 @@ func extractText(msg *waE2E.Message) string {
 	if cm := m.GetContactMessage(); cm != nil {
 		return "[contact: " + cm.GetDisplayName() + "]"
 	}
+	if ca := m.GetContactsArrayMessage(); ca != nil {
+		count := len(ca.GetContacts())
+		if ca.GetDisplayName() != "" {
+			return fmt.Sprintf("[contacts: %s +%d]", ca.GetDisplayName(), count-1)
+		}
+		return fmt.Sprintf("[contacts: %d]", count)
+	}
+	if ll := m.GetLiveLocationMessage(); ll != nil {
+		return mediaText("[live location]", ll.GetCaption())
+	}
+	if gi := m.GetGroupInviteMessage(); gi != nil {
+		return "[group invite: " + gi.GetGroupName() + "]"
+	}
+	if ev := m.GetEventMessage(); ev != nil {
+		if ev.GetIsCanceled() {
+			return "[event cancelled: " + ev.GetName() + "]"
+		}
+		return "[event: " + ev.GetName() + "]"
+	}
+	if pr := m.GetProductMessage(); pr != nil {
+		return "[product: " + pr.GetProduct().GetTitle() + "]"
+	}
+	if om := m.GetOrderMessage(); om != nil {
+		return fmt.Sprintf("[order: %s, %d item(s)]", om.GetOrderTitle(),
+			om.GetItemCount())
+	}
+	if m.GetInvoiceMessage() != nil {
+		return "[invoice]"
+	}
+	if cl := m.GetCallLogMesssage(); cl != nil {
+		kind := "call"
+		if cl.GetIsVideo() {
+			kind = "video call"
+		}
+		return "[" + kind + "]"
+	}
+	if pr := m.GetPollResultSnapshotMessage(); pr != nil {
+		return "[poll results: " + pr.GetName() + "]"
+	}
+	if pr := m.GetPollResultSnapshotMessageV3(); pr != nil {
+		return "[poll results: " + pr.GetName() + "]"
+	}
+	if msg := m.GetCommentMessage(); msg != nil {
+		if inner := extractText(msg.GetMessage()); inner != "" {
+			return "[comment] " + inner
+		}
+		return "[comment]"
+	}
+	if m.GetPtvMessage() != nil {
+		return mediaText("[video note]", m.GetPtvMessage().GetCaption())
+	}
+	if sp := m.GetStickerPackMessage(); sp != nil {
+		return "[sticker pack: " + sp.GetName() + "]"
+	}
+	if m.GetMusicMessage() != nil {
+		return "[music]"
+	}
+	if m.GetScheduledCallCreationMessage() != nil ||
+		m.GetScheduledCallEditMessage() != nil {
+		return "[scheduled call]"
+	}
+	if m.GetRequestPhoneNumberMessage() != nil {
+		return "[contact request]"
+	}
+	if m.GetRequestLocationMessage() != nil {
+		return "[location request]"
+	}
+	if m.GetKeepInChatMessage() != nil {
+		return "[kept in chat]"
+	}
+	if m.GetPinInChatMessage() != nil {
+		return "[pinned message]"
+	}
 	if m.GetPollCreationMessage() != nil || m.GetPollCreationMessageV2() != nil ||
-		m.GetPollCreationMessageV3() != nil || m.GetPollUpdateMessage() != nil {
+		m.GetPollCreationMessageV3() != nil || m.GetPollUpdateMessage() != nil ||
+		m.GetPollCreationMessageV4() != nil || m.GetPollCreationMessageV5() != nil ||
+		m.GetPollCreationMessageV6() != nil {
 		return "[poll]"
 	}
 	if m.GetButtonsMessage() != nil || m.GetButtonsResponseMessage() != nil ||
 		m.GetListMessage() != nil || m.GetListResponseMessage() != nil ||
-		m.GetTemplateMessage() != nil {
+		m.GetTemplateMessage() != nil || m.GetInteractiveMessage() != nil ||
+		m.GetInteractiveResponseMessage() != nil {
 		return "[interactive message]"
 	}
-	return unsupportedMessageText
+	if label := fallbackMessageLabel(m); label != "" {
+		return label
+	}
+	return ""
+}
+
+// fallbackMessageLabel names the first non-wrapper field still set on a
+// message we don't understand, instead of printing "[unsupported message]".
+func fallbackMessageLabel(m *waE2E.Message) string {
+	if m == nil {
+		return ""
+	}
+	var field string
+	m.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		switch fd.Name() {
+		case "messageContextInfo", "senderKeyDistributionMessage",
+			"fastRatchetKeySenderKeyDistributionMessage", "deviceSentMessage":
+			return true
+		}
+		field = string(fd.Name())
+		return false
+	})
+	if field == "" {
+		if len(m.ProtoReflect().GetUnknown()) > 0 {
+			return "[message]"
+		}
+		return ""
+	}
+	field = strings.TrimSuffix(field, "Message")
+	return "[" + field + "]"
 }
 
 func mediaText(label, caption string) string {

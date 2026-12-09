@@ -661,6 +661,24 @@ wassup_handle_response(struct json_object *obj)
         free(wassup_account->resync_jid);
         wassup_account->resync_jid = NULL;
     }
+    else if (strcmp(cmd, "reparse") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+        long long updated = wassup_jll(obj, "updated", 0);
+        struct t_wassup_chat *chat = (jid && jid[0])
+            ? wassup_chat_search(wassup_account, jid) : NULL;
+
+        wassup_printf("%sreparsed %lld message%s from stored protobufs",
+                      weechat_prefix("network"), updated,
+                      updated == 1 ? "" : "s");
+        if (chat && chat->buffer)
+        {
+            weechat_buffer_clear(chat->buffer);
+            chat->history_loaded = 0;
+            chat->history_pending = 0;
+            wassup_chat_request_history(chat, 0);
+        }
+    }
     else if (strcmp(cmd, "version") == 0)
     {
         const char *version = wassup_jstr(obj, "version");
@@ -1126,6 +1144,7 @@ wassup_cmd_help(void)
     wassup_printf("  open <name|jid>      Open a known chat, or start a DM by phone/JID");
     wassup_printf("  history [count]      Load local history into the current chat");
     wassup_printf("  resync [count]       Re-fetch recent history from the phone");
+    wassup_printf("  reparse [count]      Re-parse stored raw messages locally");
     wassup_printf("  send <text>          Send text to the current chat");
     wassup_printf("  react <emoji> [id]   React to a message (default: latest)");
     wassup_printf("  unreact [id]         Remove your reaction");
@@ -1356,6 +1375,32 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         if (wassup_chat_resync(chat, count) == 0)
             wassup_printf("%srequesting history from the phone...",
                           weechat_prefix("network"));
+    }
+    else if (weechat_strcasecmp(cmd, "reparse") == 0)
+    {
+        int count = (argc >= 3 && weechat_strcasecmp(argv[2], "-all") != 0)
+                        ? atoi(argv[2]) : 200;
+        int all = (argc >= 3 && weechat_strcasecmp(argv[2], "-all") == 0);
+
+        if (count <= 0 || count > 1000)
+            count = 200;
+        chat = all ? NULL : wassup_command_chat(buffer);
+        if (!all && !chat)
+        {
+            wassup_error("run this in a WhatsApp chat buffer, or use "
+                         "/cwassup reparse -all");
+            return WEECHAT_RC_OK;
+        }
+        request = wassup_request_new(wassup_account, "reparse");
+        if (request)
+        {
+            if (chat)
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
+            json_object_object_add(request, "limit",
+                                   json_object_new_int(count));
+            wassup_request_send(wassup_account, request);
+        }
     }
     else if (weechat_strcasecmp(cmd, "send") == 0)
     {
@@ -1685,7 +1730,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "cwassup",
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|resync|send|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
+        "history|resync|reparse|send|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
         "disconnect:   Drop the websocket but keep the paired session\n"
@@ -1697,6 +1742,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "open:         Open a chat, or start a DM with a phone number/JID\n"
         "history:      Load local history into the current chat\n"
         "resync:       Re-fetch recent history from the phone\n"
+        "reparse:      Re-parse stored raw messages locally\n"
         "send:         Send text to the current chat\n"
         "react:        React to a message (default: latest)\n"
         "unreact:      Remove your reaction (default: latest)\n"
@@ -1709,7 +1755,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
-        "history|resync|send|react|unreact|upload|read|quit|debug|version|help",
+        "history|resync|reparse|send|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);
 
     weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);

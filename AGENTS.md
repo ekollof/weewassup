@@ -34,6 +34,9 @@ daemon/         whatsmeow client, SQLite session + local history, media, protoco
   daemons; two connections with the same keys get `StreamReplaced`.
 - `history.db` is fed by live events and `events.HistorySync`. WhatsApp does
   not expose arbitrary cloud history; do not promise backfill.
+- Non-trivial messages keep their serialized `waE2E.Message` in
+  `messages.raw_message` (capped at 256 KiB) so parser improvements can be
+  applied offline with `/cwassup reparse`. Never send raw bytes to the plugin.
 
 ## Safety
 

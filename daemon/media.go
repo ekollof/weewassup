@@ -407,6 +407,7 @@ func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
 		MediaMIME:  mimeType,
 		MediaName:  name,
 		MediaSize:  int64(len(data)),
+		Raw:        marshalRaw(msg),
 	}
 	if m.ChatName == chat {
 		m.ChatName = ""

@@ -112,6 +112,7 @@ Logout / unlink:
 | `/cwassup open <name\|jid\|phone>` | Open a chat or start a DM |
 | `/cwassup history [count]` | Load local history into the current chat |
 | `/cwassup resync [count]` | Re-fetch recent history from the phone; repairs sender names |
+| `/cwassup reparse [-all] [count]` | Re-run the parser over stored raw protobufs |
 | `/cwassup send <text>` | Send text to the current chat |
 | `/cwassup react <emoji> [id]` | React to a message, defaulting to the latest message in the current chat |
 | `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |

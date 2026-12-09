@@ -7,7 +7,43 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
+
+func TestReparseRawAlbum(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	raw, err := proto.Marshal(&waE2E.Message{
+		AlbumMessage: &waE2E.AlbumMessage{
+			ExpectedImageCount: proto.Uint32(2),
+			ExpectedVideoCount: proto.Uint32(1),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertMessage(Message{
+		Chat: "c", ID: "m1", Sender: "s", SenderName: "s", TS: 1,
+		Text: unsupportedMessageText, Raw: raw,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{store: s}
+	updated, err := a.Reparse("c", 10)
+	if err != nil || updated != 1 {
+		t.Fatalf("Reparse() = %d, %v", updated, err)
+	}
+	got, err := s.Messages("c", 10, 0)
+	if err != nil || len(got) != 1 || got[0].Text != "[album: 2 photos, 1 video]" {
+		t.Fatalf("reparsed message = %+v, %v", got, err)
+	}
+}
 
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")

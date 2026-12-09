@@ -27,6 +27,10 @@ type Message struct {
 	MediaMIME string `json:"media_mime,omitempty"`
 	MediaName string `json:"media_name,omitempty"`
 	MediaSize int64  `json:"media_size,omitempty"`
+
+	// Raw is the serialized waE2E.Message for offline re-parsing. Not sent to
+	// the plugin.
+	Raw []byte `json:"-"`
 }
 
 // Chat is the persisted view of a conversation.
@@ -84,6 +88,7 @@ CREATE TABLE IF NOT EXISTS messages (
     text        TEXT NOT NULL DEFAULT '',
     from_me     INTEGER NOT NULL DEFAULT 0,
     is_group    INTEGER NOT NULL DEFAULT 0,
+    raw_message BLOB,
     PRIMARY KEY (chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_chat_ts ON messages(chat, ts);
@@ -109,6 +114,7 @@ CREATE TABLE IF NOT EXISTS reactions (
 		{"media_mime", "TEXT NOT NULL DEFAULT ''"},
 		{"media_name", "TEXT NOT NULL DEFAULT ''"},
 		{"media_size", "INTEGER NOT NULL DEFAULT 0"},
+		{"raw_message", "BLOB"},
 	} {
 		if err := s.ensureColumn("messages", col.name, col.decl); err != nil {
 			return err
@@ -158,10 +164,10 @@ func (s *Store) insertMessageTx(ex execer, m Message) (bool, error) {
 	res, err := ex.Exec(`
 INSERT OR IGNORE INTO messages
     (chat, id, sender, sender_name, ts, text, from_me, is_group,
-     media_kind, media_path, media_mime, media_name, media_size)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     media_kind, media_path, media_mime, media_name, media_size, raw_message)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.Chat, m.ID, m.Sender, m.SenderName, m.TS, m.Text, boolInt(m.FromMe), boolInt(m.IsGroup),
-		m.MediaKind, m.MediaPath, m.MediaMIME, m.MediaName, m.MediaSize)
+		m.MediaKind, m.MediaPath, m.MediaMIME, m.MediaName, m.MediaSize, m.Raw)
 	if err != nil {
 		return false, err
 	}
@@ -171,7 +177,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	}
 	if n == 0 {
 		if m.Text == "" || m.Text == unsupportedMessageText {
-			return false, nil
+			_, err = ex.Exec(`
+UPDATE messages SET raw_message = CASE WHEN length(?) > 0 THEN ? ELSE raw_message END
+WHERE chat = ? AND id = ? AND length(raw_message) = 0`, m.Raw, m.Raw, m.Chat, m.ID)
+			return false, err
 		}
 		_, err = ex.Exec(`
 UPDATE messages
@@ -179,10 +188,11 @@ SET text = ?,
     media_kind = COALESCE(NULLIF(?, ''), media_kind),
     media_mime = COALESCE(NULLIF(?, ''), media_mime),
     media_name = COALESCE(NULLIF(?, ''), media_name),
-    media_size = CASE WHEN media_path = '' AND ? > 0 THEN ? ELSE media_size END
+    media_size = CASE WHEN media_path = '' AND ? > 0 THEN ? ELSE media_size END,
+    raw_message = CASE WHEN length(?) > 0 THEN ? ELSE raw_message END
 WHERE chat = ? AND id = ? AND text = ?`,
 			m.Text, m.MediaKind, m.MediaMIME, m.MediaName, m.MediaSize, m.MediaSize,
-			m.Chat, m.ID, unsupportedMessageText)
+			m.Raw, m.Raw, m.Chat, m.ID, unsupportedMessageText)
 		return false, err
 	}
 	kind := "dm"
@@ -230,13 +240,17 @@ SET sender = CASE WHEN is_group = 1 AND sender = chat THEN ?1 ELSE sender END,
     sender_name = CASE WHEN ?2 <> '' THEN ?2
                        WHEN sender = chat AND ?1 <> chat AND
                             (sender_name = chat OR sender_name = substr(chat, 1, instr(chat, '@') - 1))
-                       THEN '' ELSE sender_name END
+                       THEN '' ELSE sender_name END,
+    text = CASE WHEN text = ?5 AND ?6 <> '' THEN ?6 ELSE text END,
+    raw_message = CASE WHEN length(?7) > 0 THEN ?7 ELSE raw_message END
 WHERE chat = ?3 AND id = ?4 AND ?1 <> ''
   AND ((is_group = 1 AND sender = chat AND ?1 <> chat)
        OR (sender = ?1 AND ?2 <> '' AND (sender_name = ''
            OR sender_name = substr(sender, 1, instr(sender, '@') - 1)
-           OR (sender_name <> '' AND sender_name NOT GLOB '*[^0-9]*'))))`,
-			m.Sender, m.SenderName, m.Chat, m.ID)
+           OR (sender_name <> '' AND sender_name NOT GLOB '*[^0-9]*')))
+       OR (text = ?5 AND ?6 <> ''))`,
+			m.Sender, m.SenderName, m.Chat, m.ID, unsupportedMessageText,
+			m.Text, m.Raw)
 		if err != nil {
 			tx.Rollback()
 			return inserted, err
@@ -474,6 +488,48 @@ func (s *Store) SetMessageText(chat, id, text string) error {
 	_, err := s.db.Exec(`
 UPDATE messages SET text = ? WHERE chat = ? AND id = ? AND text = ?`,
 		text, chat, id, unsupportedMessageText)
+	return err
+}
+
+// RawMessages returns stored messages that have a serialized protobuf.
+func (s *Store) RawMessages(chat string, limit int) ([]Message, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	q := `SELECT chat, id, text, raw_message FROM messages
+	      WHERE raw_message IS NOT NULL AND length(raw_message) > 0`
+	args := []any{}
+	if chat != "" {
+		q += ` AND chat = ?`
+		args = append(args, chat)
+	}
+	q += ` ORDER BY ts DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.Chat, &m.ID, &m.Text, &m.Raw); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// SetMessageTextForce replaces a stored summary with a freshly parsed one.
+func (s *Store) SetMessageTextForce(chat, id, text string) error {
+	if text == "" || text == unsupportedMessageText {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE messages SET text = ? WHERE chat = ? AND id = ?`,
+		text, chat, id)
 	return err
 }
 

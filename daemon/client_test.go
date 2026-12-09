@@ -35,6 +35,18 @@ func TestExtractText(t *testing.T) {
 				FileName: proto.String("notes.pdf"),
 			},
 		}, "[document: notes.pdf]"},
+		{"contacts", &waE2E.Message{
+			ContactsArrayMessage: &waE2E.ContactsArrayMessage{
+				DisplayName: proto.String("Team"),
+				Contacts: []*waE2E.ContactMessage{
+					{DisplayName: proto.String("Alice")},
+					{DisplayName: proto.String("Bob")},
+				},
+			},
+		}, "[contacts: Team +1]"},
+		{"event", &waE2E.Message{
+			EventMessage: &waE2E.EventMessage{Name: proto.String("Street party")},
+		}, "[event: Street party]"},
 		{"reaction", &waE2E.Message{
 			ReactionMessage: &waE2E.ReactionMessage{Text: proto.String("👍")},
 		}, ""},
