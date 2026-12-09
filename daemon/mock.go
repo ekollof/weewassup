@@ -65,6 +65,10 @@ func (a *App) emitMockChats() {
 	for _, c := range chats {
 		a.hub.broadcast(eventChat{Event: "chat", Chat: c})
 	}
+	a.hub.broadcast(eventPresence{
+		Event: "presence", Chat: "15551230001@s.whatsapp.net",
+		Unavailable: false,
+	})
 }
 
 func (a *App) mockSend(chat, text string, jid types.JID) error {

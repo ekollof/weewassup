@@ -554,6 +554,7 @@ wassup_handle_chat(struct json_object *obj)
         wassup_utf8_trim(short_name);
         weechat_buffer_set(chat->buffer, "short_name", short_name);
     }
+    wassup_server_nicklist_refresh(wassup_account);
 }
 
 static void
@@ -1974,6 +1975,7 @@ wassup_handle_event(struct json_object *obj, const char *event)
 
         if (chat)
         {
+            chat->online = !unavailable;
             if (!unavailable)
             {
                 snprintf(text, sizeof(text), "online");
@@ -2000,6 +2002,7 @@ wassup_handle_event(struct json_object *obj, const char *event)
                 snprintf(text, sizeof(text), "offline");
             }
             wassup_chat_set_presence(chat, text);
+            wassup_server_nicklist_refresh(wassup_account);
         }
     }
     else if (strcmp(event, "chat_deleted") == 0)

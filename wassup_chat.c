@@ -235,6 +235,7 @@ wassup_chat_alloc(struct t_wassup_account *account, const char *jid,
         return NULL;
     }
     chat->account = account;
+    chat->online = -1;
     chat->next_chat = account->chats;
     if (account->chats)
         account->chats->prev_chat = chat;
@@ -462,7 +463,11 @@ wassup_chats_clear_presence(struct t_wassup_account *account)
     if (!account)
         return;
     for (chat = account->chats; chat; chat = chat->next_chat)
+    {
         wassup_chat_set_presence(chat, NULL);
+        chat->online = -1;
+    }
+    wassup_server_nicklist_refresh(account);
 }
 
 void
@@ -490,6 +495,7 @@ wassup_chat_forget(struct t_wassup_account *account, const char *jid)
         account->chats = chat->next_chat;
     if (chat->next_chat)
         chat->next_chat->prev_chat = chat->prev_chat;
+    wassup_server_nicklist_refresh(account);
     free(chat->jid);
     free(chat->name);
     free(chat->kind);
@@ -1476,6 +1482,55 @@ wassup_is_chat_buffer(struct t_gui_buffer *buffer)
     return (jid && jid[0]) ? 1 : 0;
 }
 
+void
+wassup_server_nicklist_refresh(struct t_wassup_account *account)
+{
+    struct t_wassup_chat *chat;
+    struct t_gui_nick_group *group;
+    int online, offline, pass;
+
+    if (!account || !account->server_buffer)
+        return;
+    weechat_nicklist_remove_all(account->server_buffer);
+    for (pass = 1; pass >= 0; pass--)
+    {
+        online = 0;
+        offline = 0;
+        for (chat = account->chats; chat; chat = chat->next_chat)
+        {
+            if (!chat->kind || strcmp(chat->kind, "dm") != 0 ||
+                chat->online < 0)
+                continue;
+            if (chat->online)
+                online++;
+            else
+                offline++;
+        }
+        if ((pass && online == 0) || (!pass && offline == 0))
+            continue;
+        group = weechat_nicklist_add_group(
+            account->server_buffer, NULL, pass ? "Online" : "Offline",
+            "default", 1);
+        if (!group)
+            continue;
+        for (chat = account->chats; chat; chat = chat->next_chat)
+        {
+            const char *name;
+            char clean[128];
+
+            if (!chat->kind || strcmp(chat->kind, "dm") != 0 ||
+                chat->online < 0 || (chat->online ? 1 : 0) != pass)
+                continue;
+            name = (chat->name && chat->name[0]) ? chat->name : chat->jid;
+            snprintf(clean, sizeof(clean), "%s", name ? name : "?");
+            wassup_utf8_fix(clean);
+            wassup_utf8_trim(clean);
+            weechat_nicklist_add_nick(account->server_buffer, group, clean,
+                                      pass ? "cyan" : "darkgray", "", "", 1);
+        }
+    }
+}
+
 struct t_gui_buffer *
 wassup_server_buffer_create(struct t_wassup_account *account)
 {
@@ -1498,8 +1553,10 @@ wassup_server_buffer_create(struct t_wassup_account *account)
     weechat_buffer_set(buffer, "localvar_set_wassup_account", "default");
     weechat_buffer_set(buffer, "short_name", "wa");
     weechat_buffer_set(buffer, "title", "WhatsApp");
-    weechat_buffer_set(buffer, "nicklist", "0");
+    weechat_buffer_set(buffer, "nicklist", "1");
+    weechat_buffer_set(buffer, "nicklist_display_groups", "1");
     account->server_buffer = buffer;
+    wassup_server_nicklist_refresh(account);
     return buffer;
 }
 

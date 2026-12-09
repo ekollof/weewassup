@@ -52,6 +52,7 @@ struct t_wassup_chat
     int unread;
     int muted;
     int archived;
+    int online; /* -1 unknown, 0 offline, 1 online */
     int history_loaded;
     int history_pending;
     int history_limit;
@@ -125,6 +126,7 @@ void wassup_chat_reset_typing(struct t_wassup_chat *chat);
 void wassup_chat_request_presence(struct t_wassup_chat *chat);
 void wassup_chat_set_presence(struct t_wassup_chat *chat, const char *text);
 void wassup_chats_clear_presence(struct t_wassup_account *account);
+void wassup_server_nicklist_refresh(struct t_wassup_account *account);
 void wassup_chat_forget(struct t_wassup_account *account, const char *jid);
 void wassup_chat_clear(struct t_wassup_chat *chat);
 void wassup_chat_reload(struct t_wassup_chat *chat);

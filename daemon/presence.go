@@ -98,3 +98,39 @@ func (a *App) resetPresence() {
 	a.presenceAt = make(map[string]time.Time)
 	a.presenceMu.Unlock()
 }
+
+const presenceAutoSubscribe = 15
+
+// subscribeRecentPresence asks for presence updates for a small set of recent
+// direct chats. WhatsApp requires one subscription per contact, so this is
+// deliberately bounded and paced.
+func (a *App) subscribeRecentPresence() {
+	if a.mock || a.cli == nil || !a.cli.IsLoggedIn() {
+		return
+	}
+	chats, err := a.store.ListChats(200)
+	if err != nil {
+		return
+	}
+	count := 0
+	for _, chat := range chats {
+		if chat.Kind != "dm" || chat.LastTS == 0 {
+			continue
+		}
+		select {
+		case <-a.closed:
+			return
+		default:
+		}
+		a.SubscribePresence(context.Background(), chat.JID)
+		count++
+		if count >= presenceAutoSubscribe {
+			return
+		}
+		select {
+		case <-a.closed:
+			return
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
+}
