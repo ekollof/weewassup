@@ -176,7 +176,8 @@ wassup_emoji_load(void)
 
 char *
 wassup_emoji_replace(const char *text)
-{    const char *src;
+{
+    const char *src;
     char *result;
     char *dst;
 
