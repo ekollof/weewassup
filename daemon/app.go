@@ -333,6 +333,9 @@ func (a *App) handle(c *wsClient, req request) {
 	case "pintargets":
 		resp.Chat = req.Chat
 		resp.Messages, err = a.PinTargets(req.Chat, req.Limit)
+	case "reactiontargets":
+		resp.Chat = req.Chat
+		resp.Messages, err = a.PinTargets(req.Chat, req.Limit)
 	case "pin", "unpin":
 		resp.Chat = req.Chat
 		err = a.PinMessage(ctx, req.Chat, req.MessageID, req.Cmd == "pin")

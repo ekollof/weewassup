@@ -848,6 +848,55 @@ wassup_pin_select_cb(const struct wassup_picker_entry *entry, void *data)
     wassup_request_send(wassup_account, request);
 }
 
+static char wassup_react_chat[256];
+static char wassup_react_id[256];
+
+static void
+wassup_react_emoji_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    struct json_object *request;
+
+    (void)data;
+    if (!entry || !entry->value[0] || !wassup_react_chat[0] ||
+        !wassup_react_id[0])
+        return;
+    request = wassup_request_new(wassup_account, "react");
+    if (!request)
+        return;
+    json_object_object_add(request, "chat",
+                           json_object_new_string(wassup_react_chat));
+    json_object_object_add(request, "message_id",
+                           json_object_new_string(wassup_react_id));
+    json_object_object_add(request, "text",
+                           json_object_new_string(entry->value));
+    wassup_request_send(wassup_account, request);
+}
+
+static void
+wassup_react_target_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    static const char *emojis[] = {
+        "👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "👎",
+    };
+    struct wassup_picker_entry actions[8];
+    size_t i;
+
+    (void)data;
+    if (!entry || !entry->value[0])
+        return;
+    snprintf(wassup_react_id, sizeof(wassup_react_id), "%s", entry->value);
+    memset(actions, 0, sizeof(actions));
+    for (i = 0; i < sizeof(emojis) / sizeof(emojis[0]); i++)
+    {
+        snprintf(actions[i].label, sizeof(actions[i].label), "%s", emojis[i]);
+        snprintf(actions[i].value, sizeof(actions[i].value), "%s", emojis[i]);
+        actions[i].selectable = 1;
+    }
+    wassup_picker_open("react", "React", actions,
+                       sizeof(emojis) / sizeof(emojis[0]),
+                       &wassup_react_emoji_cb, NULL, NULL);
+}
+
 static void
 wassup_handle_response(struct json_object *obj)
 {
@@ -1590,6 +1639,70 @@ wassup_handle_response(struct json_object *obj)
                     wassup_error("no media available for the download picker");
                 free(entries);
             }
+        }
+    }
+    else if (strcmp(cmd, "reactiontargets") == 0)
+    {
+        struct json_object *messages = NULL;
+
+        if (json_object_object_get_ex(obj, "messages", &messages) &&
+            json_object_is_type(messages, json_type_array))
+        {
+            size_t i, size = json_object_array_length(messages);
+            const char *chat_jid = wassup_jstr(obj, "chat");
+            struct wassup_picker_entry *entries =
+                calloc(size, sizeof(*entries));
+            size_t count = 0;
+
+            if (!entries)
+            {
+                wassup_error("out of memory building reaction picker");
+                return;
+            }
+            snprintf(wassup_react_chat, sizeof(wassup_react_chat), "%s",
+                     chat_jid ? chat_jid : "");
+            for (i = size; i > 0 && count < 20; i--)
+            {
+                struct json_object *m =
+                    json_object_array_get_idx(messages, i - 1);
+                const char *id = wassup_jstr(m, "id");
+                const char *sender_name = wassup_jstr(m, "sender_name");
+                const char *text = wassup_jstr(m, "text");
+                long long ts = wassup_jll(m, "ts", 0);
+                int from_me = wassup_jbool(m, "from_me");
+                struct wassup_picker_entry *entry = &entries[count];
+                char when[32] = "";
+
+                if (!id || !id[0] || !text || !text[0])
+                    continue;
+                if (ts > 0)
+                {
+                    time_t t = (time_t)ts;
+                    struct tm tm;
+
+                    localtime_r(&t, &tm);
+                    strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
+                }
+                snprintf(entry->label, sizeof(entry->label), "%s: %s",
+                         from_me ? "me"
+                                 : ((sender_name && sender_name[0])
+                                        ? sender_name : "unknown"),
+                         text);
+                snprintf(entry->sublabel, sizeof(entry->sublabel), "%s", when);
+                snprintf(entry->value, sizeof(entry->value), "%s", id);
+                entry->selectable = 1;
+                wassup_sanitize_text(entry->label);
+                wassup_utf8_trim(entry->label);
+                count++;
+            }
+            if (count == 0)
+                wassup_printf("%sno messages available",
+                              weechat_prefix("network"));
+            else if (!wassup_picker_open("react-target", "React to a message",
+                                         entries, count,
+                                         &wassup_react_target_cb, NULL, NULL))
+                wassup_error("could not open the reaction picker");
+            free(entries);
         }
     }
     else if (strcmp(cmd, "pintargets") == 0)
@@ -2400,7 +2513,7 @@ wassup_cmd_help(void)
     wassup_printf("  info                 Show chat type, flags and group details");
     wassup_printf("  export               Write the current chat to a local text file");
     wassup_printf("  delete               Pick one of your messages and revoke it");
-    wassup_printf("  react <emoji> [id]   React to a message (default: latest)");
+    wassup_printf("  react [emoji] [id]   React to a message (picker without emoji)");
     wassup_printf("  unreact [id]         Remove your reaction");
     wassup_printf("  upload <file> [cap]  Send a file to the current chat");
     wassup_printf("  read                 Mark the current chat read");
@@ -3414,6 +3527,19 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_error("run this in a WhatsApp chat buffer");
             return WEECHAT_RC_OK;
         }
+        if (add && argc == 2)
+        {
+            request = wassup_request_new(wassup_account, "reactiontargets");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
+                json_object_object_add(request, "limit",
+                                       json_object_new_int(20));
+                wassup_request_send(wassup_account, request);
+            }
+            return WEECHAT_RC_OK;
+        }
         if ((add && argc < 3) || argc > id_arg + 1)
         {
             wassup_error("usage: %s", add ? "/cwassup react <emoji> [id]"
@@ -3871,7 +3997,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "WhatsApp commands",
         "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|contacts|syncstate|open|"
         "history|more [count]|search [-all] <text>|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
-        "send|reply <text>|edit|forward|download|pin|unpin|info|export|delete|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
+        "send|reply <text>|edit|forward|download|pin|unpin|info|export|delete|react [emoji] [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
         "disconnect:   Drop the websocket but keep the paired session\n"
@@ -3911,7 +4037,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "info:         Show chat type, flags and group details\n"
         "export:       Write the current chat to a local text file\n"
         "delete:       Pick one of your messages and revoke it\n"
-        "react:        React to a message (default: latest)\n"
+        "react:        React to a message; no emoji opens the picker\n"
         "unreact:      Remove your reaction (default: latest)\n"
         "upload:       Send a file to the current chat\n"
         "read:         Mark the current chat as read\n"

@@ -146,7 +146,7 @@ Logout / unlink:
 | `/cwassup pin` | Pick a message and pin it for everyone |
 | `/cwassup unpin` | Pick a message and unpin it for everyone |
 | `/cwassup delete` | Pick one of your messages and revoke it for everyone |
-| `/cwassup react <emoji> [id]` | React to a message, defaulting to the latest message in the current chat |
+| `/cwassup react [<emoji>] [id]` | React to a message; no emoji opens a message and emoji picker |
 | `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |
 | `/cwassup upload <file> [caption]` | Send a file to the current chat |
 | `/cwassup download` | Pick stored media without a local file and download it |
@@ -303,6 +303,10 @@ in the current chat. Selecting one leaves the input prompt as `[reply]`; type
 your message and press Enter to send it as a quote. `/cwassup reply -cancel`
 clears the pending target. `/cwassup reply <text>` still replies directly to
 the latest incoming message.
+
+`/cwassup react` without an emoji picks a target message and then one of the
+common reactions. `/cwassup react <emoji>` still reacts to the latest incoming
+message, and `/cwassup react <emoji> <id>` targets a specific ID.
 
 `/cwassup edit` opens a picker of your recent text messages. Selecting one
 leaves the input prompt as `[edit]`; the next line replaces that message's
