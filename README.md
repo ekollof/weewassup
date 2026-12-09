@@ -132,7 +132,8 @@ Logout / unlink:
 | `/cwassup unarchive` | Unarchive the current chat |
 | `/cwassup forget [<name\|jid>] -yes` | Remove a chat and its media from local history only |
 | `/cwassup send <text>` | Send text to the current chat |
-| `/cwassup reply <text>` | Reply to the latest incoming message in the current chat |
+| `/cwassup reply [<text>]` | Reply to the latest incoming message, or pick a target when no text is given |
+| `/cwassup reply -cancel` | Cancel a pending reply target |
 | `/cwassup react <emoji> [id]` | React to a message, defaulting to the latest message in the current chat |
 | `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |
 | `/cwassup upload <file> [caption]` | Send a file to the current chat |
@@ -264,6 +265,12 @@ showing sender, text, chat and time. Type to filter, use the arrow keys to
 move, Enter to open the selected chat, and Esc to close. Without `-all` the
 search is limited to the current WhatsApp chat; `-all` searches every chat.
 Results only cover messages already stored locally.
+
+`/cwassup reply` without text opens the same picker with the last 20 messages
+in the current chat. Selecting one leaves the input prompt as `[reply]`; type
+your message and press Enter to send it as a quote. `/cwassup reply -cancel`
+clears the pending target. `/cwassup reply <text>` still replies directly to
+the latest incoming message.
 
 ## Media
 

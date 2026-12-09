@@ -316,6 +316,9 @@ func (a *App) handle(c *wsClient, req request) {
 	case "reply":
 		resp.Chat = req.Chat
 		err = a.Reply(ctx, req.Chat, req.Text, req.MessageID, req.Sender)
+	case "replytargets":
+		resp.Chat = req.Chat
+		resp.Messages, err = a.ReplyTargets(req.Chat, req.Limit)
 	case "react", "unreact":
 		resp.Chat = req.Chat
 		emoji := req.Text

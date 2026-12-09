@@ -580,6 +580,35 @@ wassup_search_select_cb(const struct wassup_picker_entry *entry, void *data)
         wassup_cmd_open(entry->value);
 }
 
+static char wassup_picker_chat[256];
+
+static void
+wassup_reply_target_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    struct t_wassup_chat *chat;
+
+    (void)data;
+    if (!entry || !entry->value[0] || !wassup_picker_chat[0])
+        return;
+    chat = wassup_chat_search(wassup_account, wassup_picker_chat);
+    if (!chat)
+        return;
+    wassup_chat_set_reply_target(chat, entry->value, entry->aux);
+    wassup_cmd_open(wassup_picker_chat);
+    if (chat->buffer)
+    {
+        char label[192];
+
+        snprintf(label, sizeof(label), "%s", entry->label);
+        wassup_sanitize_text(label);
+        wassup_utf8_trim(label);
+        weechat_printf(chat->buffer,
+                       "%sreplying to %s; type your message and press Enter "
+                       "(/cwassup reply -cancel to cancel)",
+                       weechat_prefix("network"), label);
+    }
+}
+
 static void
 wassup_handle_response(struct json_object *obj)
 {
@@ -769,6 +798,81 @@ wassup_handle_response(struct json_object *obj)
                 if (!wassup_picker_open("search", title, entries, count,
                                         &wassup_search_select_cb, NULL, NULL))
                     wassup_error("could not open the search picker");
+                free(entries);
+            }
+        }
+    }
+    else if (strcmp(cmd, "replytargets") == 0)
+    {
+        struct json_object *messages = NULL;
+
+        if (json_object_object_get_ex(obj, "messages", &messages) &&
+            json_object_is_type(messages, json_type_array))
+        {
+            size_t i, size = json_object_array_length(messages);
+            const char *chat_jid = wassup_jstr(obj, "chat");
+
+            if (size == 0)
+            {
+                wassup_printf("%sno messages to reply to",
+                              weechat_prefix("network"));
+            }
+            else
+            {
+                struct wassup_picker_entry *entries =
+                    calloc(size, sizeof(*entries));
+                size_t count = 0;
+
+                if (!entries)
+                {
+                    wassup_error("out of memory building reply picker");
+                    return;
+                }
+                snprintf(wassup_picker_chat, sizeof(wassup_picker_chat),
+                         "%s", chat_jid ? chat_jid : "");
+                for (i = size; i > 0 && count < 20; i--)
+                {
+                    struct json_object *m =
+                        json_object_array_get_idx(messages, i - 1);
+                    const char *id = wassup_jstr(m, "id");
+                    const char *sender = wassup_jstr(m, "sender");
+                    const char *sender_name = wassup_jstr(m, "sender_name");
+                    const char *text = wassup_jstr(m, "text");
+                    long long ts = wassup_jll(m, "ts", 0);
+                    int from_me = wassup_jbool(m, "from_me");
+                    struct wassup_picker_entry *entry = &entries[count];
+                    char when[32] = "";
+
+                    if (!id || !id[0] || !text || !text[0])
+                        continue;
+                    if (ts > 0)
+                    {
+                        time_t t = (time_t)ts;
+                        struct tm tm;
+
+                        localtime_r(&t, &tm);
+                        strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
+                    }
+                    snprintf(entry->label, sizeof(entry->label), "%s: %s",
+                             from_me ? "me"
+                                     : ((sender_name && sender_name[0])
+                                            ? sender_name : "unknown"),
+                             text);
+                    snprintf(entry->sublabel, sizeof(entry->sublabel), "%s",
+                             when);
+                    snprintf(entry->value, sizeof(entry->value), "%s", id);
+                    snprintf(entry->aux, sizeof(entry->aux), "%s",
+                             sender ? sender : "");
+                    entry->selectable = 1;
+                    wassup_sanitize_text(entry->label);
+                    wassup_utf8_trim(entry->label);
+                    count++;
+                }
+                if (count == 0 ||
+                    !wassup_picker_open("reply", "Reply to a message",
+                                        entries, count,
+                                        &wassup_reply_target_cb, NULL, NULL))
+                    wassup_error("no messages available for the reply picker");
                 free(entries);
             }
         }
@@ -2045,9 +2149,23 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         {
             wassup_error("WhatsApp channels are read-only");
         }
+        else if (argc >= 3 &&
+                 weechat_strcasecmp(argv[2], "-cancel") == 0)
+        {
+            wassup_chat_clear_reply_target(chat);
+            wassup_printf("%sreply cancelled", weechat_prefix("network"));
+        }
         else if (argc < 3)
         {
-            wassup_error("usage: /cwassup reply <text>");
+            request = wassup_request_new(wassup_account, "replytargets");
+            if (request)
+            {
+                json_object_object_add(request, "chat",
+                                       json_object_new_string(chat->jid));
+                json_object_object_add(request, "limit",
+                                       json_object_new_int(20));
+                wassup_request_send(wassup_account, request);
+            }
         }
         else if (!chat->last_in_id || !chat->last_in_id[0])
         {
@@ -2055,6 +2173,7 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         }
         else
         {
+            wassup_chat_clear_reply_target(chat);
             request = wassup_request_new(wassup_account, "reply");
             if (request)
             {
@@ -2083,7 +2202,10 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         if (argc < 3)
             wassup_error("usage: /cwassup send <text>");
         else
+        {
+            wassup_chat_clear_reply_target(chat);
             wassup_chat_send_text(chat, argv_eol[2]);
+        }
     }
     else if (weechat_strcasecmp(cmd, "react") == 0 ||
              weechat_strcasecmp(cmd, "unreact") == 0)
@@ -2132,6 +2254,7 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_error("usage: /cwassup upload <file> [caption]");
             return WEECHAT_RC_OK;
         }
+        wassup_chat_clear_reply_target(chat);
         wassup_expand_path(argv[2], expanded, sizeof(expanded));
         file = realpath(expanded, absolute) ? absolute : expanded;
         if (stat(file, &st) != 0 || !S_ISREG(st.st_mode))

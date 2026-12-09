@@ -341,6 +341,29 @@ func TestSetExpiration(t *testing.T) {
 	}
 }
 
+func TestReplyTargets(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	for _, m := range []Message{
+		{Chat: "c", ID: "m1", TS: 1, Text: "hello", SenderName: "Alice"},
+		{Chat: "c", ID: "m2", TS: 2, Text: "system line", SenderName: "system", IsGroup: true},
+		{Chat: "c", ID: "m3", TS: 3, Text: "[deleted]"},
+		{Chat: "c", ID: "m4", TS: 4, Text: "recent", SenderName: "Bob"},
+	} {
+		if _, err := s.InsertMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{store: s}
+	got, err := a.ReplyTargets("c", 10)
+	if err != nil || len(got) != 2 || got[0].ID != "m1" || got[1].ID != "m4" {
+		t.Fatalf("ReplyTargets() = %+v, %v", got, err)
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

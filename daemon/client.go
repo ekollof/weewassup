@@ -337,6 +337,31 @@ func (a *App) SendTyping(ctx context.Context, chat, state string) error {
 	return nil
 }
 
+// ReplyTargets returns recent messages that can be quoted.
+func (a *App) ReplyTargets(chat string, limit int) ([]Message, error) {
+	if chat == "" {
+		return nil, fmt.Errorf("no chat")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	all, err := a.store.Messages(chat, limit*2, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Message, 0, limit)
+	for _, m := range all {
+		if m.SenderName == "system" || m.Text == "[deleted]" || m.Text == "" {
+			continue
+		}
+		out = append(out, m)
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
 // Reply sends a text message quoting an existing stored message.
 func (a *App) Reply(ctx context.Context, chat, text, targetID, targetSender string) error {
 	if chat == "" {
