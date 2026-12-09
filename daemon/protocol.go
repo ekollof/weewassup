@@ -21,6 +21,7 @@ type request struct {
 	MessageID    string   `json:"message_id,omitempty"`
 	Sender       string   `json:"sender,omitempty"`
 	State        string   `json:"state,omitempty"`
+	Source       string   `json:"source,omitempty"`
 	TS           int64    `json:"ts,omitempty"`
 	Limit        int      `json:"limit,omitempty"`
 	Before       int64    `json:"before,omitempty"`

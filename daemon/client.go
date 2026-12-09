@@ -516,6 +516,124 @@ func (a *App) EditMessage(ctx context.Context, chat, id, text string) error {
 	return nil
 }
 
+// ForwardTargets returns recent text messages that can be forwarded.
+func (a *App) ForwardTargets(chat string, limit int) ([]Message, error) {
+	if chat == "" {
+		return nil, fmt.Errorf("no chat")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	all, err := a.store.Messages(chat, limit*2, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Message, 0, limit)
+	for _, m := range all {
+		if m.MediaKind != "" || m.Text == "" || m.Text == "[deleted]" ||
+			m.SenderName == "system" {
+			continue
+		}
+		out = append(out, m)
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
+// ForwardMessage re-sends a stored text message to another chat with
+// WhatsApp's forwarded marker.
+func (a *App) ForwardMessage(ctx context.Context, targetChat, sourceChat, id string) error {
+	if targetChat == "" || sourceChat == "" || id == "" {
+		return fmt.Errorf("no message selected")
+	}
+	jid, err := parseRecipientJID(targetChat)
+	if err != nil {
+		return err
+	}
+	if jid.Server == types.NewsletterServer {
+		return fmt.Errorf("WhatsApp channels are read-only")
+	}
+	_, stored, mediaKind, raw, err := a.store.MessageEditContent(sourceChat, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("the message is no longer stored")
+	}
+	if err != nil {
+		return err
+	}
+	if mediaKind != "" {
+		return fmt.Errorf("only text messages can be forwarded")
+	}
+	text := stored
+	if len(raw) > 0 {
+		var src waE2E.Message
+		if proto.Unmarshal(raw, &src) == nil {
+			if extracted := extractText(&src); extracted != "" {
+				text = extracted
+			}
+		}
+	}
+	text = strings.TrimPrefix(text, "[forwarded] ")
+	if text == "" || text == "[deleted]" {
+		return fmt.Errorf("nothing to forward")
+	}
+	expiration := a.chatExpiration(targetChat)
+	ci := &waE2E.ContextInfo{
+		IsForwarded:     proto.Bool(true),
+		ForwardingScore: proto.Uint32(1),
+	}
+	if expiration > 0 {
+		ci.Expiration = proto.Uint32(uint32(expiration))
+	}
+	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        proto.String(text),
+		ContextInfo: ci,
+	}}
+	var resp whatsmeow.SendResponse
+	if !a.mock {
+		if a.cli == nil || !a.cli.IsLoggedIn() {
+			return errNotPaired
+		}
+		resp, err = a.cli.SendMessage(ctx, jid, msg)
+		if err != nil {
+			return err
+		}
+	}
+	now := time.Now().Unix()
+	messageID := string(resp.ID)
+	if messageID == "" {
+		messageID = fmt.Sprintf("fwd-%d-%s", time.Now().UnixNano(), id)
+	}
+	if !resp.Timestamp.IsZero() {
+		now = resp.Timestamp.Unix()
+	}
+	m := Message{
+		Chat:       targetChat,
+		ChatName:   a.chatName(targetChat, ""),
+		ID:         messageID,
+		Sender:     a.selfJID(),
+		SenderName: "me",
+		TS:         now,
+		Text:       a.messageText(msg),
+		FromMe:     true,
+		IsGroup:    jid.Server == types.GroupServer,
+		ExpiresAt:  expiresAt(now, expiration),
+		Raw:        marshalRaw(msg),
+	}
+	inserted, err := a.store.InsertMessage(m)
+	if err != nil {
+		return err
+	}
+	if inserted {
+		a.hub.broadcast(eventMessage{Event: "message", Message: m})
+		if c, err := a.store.Chat(targetChat); err == nil {
+			a.hub.broadcast(eventChat{Event: "chat", Chat: c})
+		}
+	}
+	return nil
+}
+
 // Reply sends a text message quoting an existing stored message.
 func (a *App) Reply(ctx context.Context, chat, text, targetID, targetSender string) error {
 	if chat == "" {
@@ -1323,6 +1441,9 @@ func (a *App) messageText(msg *waE2E.Message) string {
 		return ""
 	}
 	text = a.renderMentions(msg, text)
+	if ci := messageContext(msg); ci != nil && ci.GetIsForwarded() {
+		text = "[forwarded] " + text
+	}
 	ci := replyContext(msg)
 	if ci == nil {
 		return text

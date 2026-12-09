@@ -326,6 +326,12 @@ func (a *App) handle(c *wsClient, req request) {
 	case "edittargets":
 		resp.Chat = req.Chat
 		resp.Messages, err = a.EditTargets(req.Chat, req.Limit)
+	case "forwardtargets":
+		resp.Chat = req.Chat
+		resp.Messages, err = a.ForwardTargets(req.Chat, req.Limit)
+	case "forward":
+		resp.Chat = req.Chat
+		err = a.ForwardMessage(ctx, req.Chat, req.Source, req.MessageID)
 	case "edit":
 		resp.Chat = req.Chat
 		err = a.EditMessage(ctx, req.Chat, req.MessageID, req.Text)

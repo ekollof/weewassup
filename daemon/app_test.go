@@ -445,6 +445,33 @@ func TestEditTargetsAndEdit(t *testing.T) {
 	}
 }
 
+func TestForwardMessage(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	src := "a@s.whatsapp.net"
+	dst := "b@s.whatsapp.net"
+	if _, err := s.InsertMessage(Message{
+		Chat: src, ID: "m1", TS: 1, Text: "hello", FromMe: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{mock: true, store: s, hub: newHub()}
+	targets, err := a.ForwardTargets(src, 10)
+	if err != nil || len(targets) != 1 || targets[0].ID != "m1" {
+		t.Fatalf("ForwardTargets() = %+v, %v", targets, err)
+	}
+	if err := a.ForwardMessage(context.Background(), dst, src, "m1"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages(dst, 10, 0)
+	if err != nil || len(msgs) != 1 || msgs[0].Text != "[forwarded] hello" {
+		t.Fatalf("forwarded messages = %+v, %v", msgs, err)
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

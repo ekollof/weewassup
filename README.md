@@ -14,11 +14,11 @@ maintainable.
 receipts, contact/group names, initial history sync, local history, image /
 video / audio / document download, file upload, `/icat` previews with
 click-to-open, reactions, edits/deletes, view-once markers, group system
-messages (live and in history), group management, sending quoted replies,
-mention rendering/highlights, read-only WhatsApp channels, presence for focused
-direct chats, mute/archive sync, disappearing-message expiry, local history
-search, and offline re-parsing are implemented. Typing uses WeeChat's built-in
-typing plugin.
+messages (live and in history), group management, sending quoted replies and
+forwards, mention rendering/highlights, read-only WhatsApp channels, presence
+for focused direct chats, mute/archive sync, disappearing-message expiry,
+local history search, and offline re-parsing are implemented. Typing uses
+WeeChat's built-in typing plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -138,6 +138,7 @@ Logout / unlink:
 | `/cwassup reply -cancel` | Cancel a pending reply target |
 | `/cwassup edit` | Pick one of your text messages and edit it |
 | `/cwassup edit -cancel` | Cancel a pending edit |
+| `/cwassup forward` | Pick a text message and a destination chat |
 | `/cwassup delete` | Pick one of your messages and revoke it for everyone |
 | `/cwassup react <emoji> [id]` | React to a message, defaulting to the latest message in the current chat |
 | `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |
@@ -288,6 +289,10 @@ leaves the input prompt as `[edit]`; the next line replaces that message's
 text. Quote and disappearing-message context are preserved. Media messages and
 other people's messages are rejected. `/cwassup edit -cancel` clears a pending
 edit.
+
+`/cwassup forward` picks a recent text message and then a destination chat.
+The message is resent with WhatsApp's forwarded marker; forwarded messages
+also display `[forwarded]` locally. Media forwarding is not implemented yet.
 
 `/cwassup delete` opens a picker of your last 20 sent messages. Selecting one
 asks for confirmation, then revokes it for everyone through WhatsApp. Deleted

@@ -156,6 +156,19 @@ func TestMentionsMe(t *testing.T) {
 	}
 }
 
+func TestForwardedText(t *testing.T) {
+	a := &App{}
+	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: proto.String("hello"),
+		ContextInfo: &waE2E.ContextInfo{
+			IsForwarded: proto.Bool(true),
+		},
+	}}
+	if got := a.messageText(msg); got != "[forwarded] hello" {
+		t.Fatalf("messageText() = %q", got)
+	}
+}
+
 func TestHistoryStubText(t *testing.T) {
 	cases := []struct {
 		kind   string
