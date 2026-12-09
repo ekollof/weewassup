@@ -126,6 +126,7 @@ Logout / unlink:
 | `/cwassup resync [count]` | Re-fetch recent history from the phone; repairs sender names |
 | `/cwassup reparse [-all] [count]` | Re-run the parser over stored raw protobufs |
 | `/cwassup create ["<name>" <phone\|jid> ...]` | Create a group, or open a guided form when arguments are missing |
+| `/cwassup join <link>` | Join a group from a `chat.whatsapp.com` invite link |
 | `/cwassup add [<phone\|jid> ...]` | Add members, or pick from contacts when no arguments |
 | `/cwassup remove <phone\|jid> [...]` | Remove members from the current group |
 | `/cwassup promote <phone\|jid> [...]` | Make members group admins |
@@ -238,7 +239,8 @@ enter the name, then comma-separated participants, and type `:submit`.
 buffer, `/cwassup add`, `remove`, `promote` and
 `demote` take one or more phone numbers or JIDs; `/cwassup add` with no
 arguments opens the contacts picker instead. `/cwassup leave -yes` leaves the
-group. Phone numbers may be entered with spaces or a leading `+`. `/cwassup members` opens a picker of
+group. `/cwassup join <link>` accepts a `chat.whatsapp.com` invite link.
+Phone numbers may be entered with spaces or a leading `+`. `/cwassup members` opens a picker of
 participants with owner/admin/member roles; selecting someone opens a second
 picker with the allowed actions. Changes made from the phone still appear as
 grey system lines.

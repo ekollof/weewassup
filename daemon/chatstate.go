@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -50,6 +53,37 @@ func (a *App) ClearLocalChat(ctx context.Context, chat string) error {
 	}
 	a.hub.broadcast(eventChatCleared{Event: "chat_cleared", Chat: jid.String()})
 	return nil
+}
+
+// JoinGroup joins a group from a chat.whatsapp.com invite link.
+func (a *App) JoinGroup(ctx context.Context, link string) (string, error) {
+	link = strings.TrimSpace(link)
+	if link == "" {
+		return "", fmt.Errorf("empty invite link")
+	}
+	if !strings.Contains(link, "chat.whatsapp.com/") {
+		return "", fmt.Errorf("use a chat.whatsapp.com invite link")
+	}
+	if a.mock {
+		return "", fmt.Errorf("group join is not available in mock mode")
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return "", errNotPaired
+	}
+	jid, err := a.cli.JoinGroupWithLink(ctx, link)
+	if err != nil {
+		return "", err
+	}
+	if jid.IsEmpty() {
+		return "", fmt.Errorf("WhatsApp did not return a group")
+	}
+	chat := jid.String()
+	now := time.Now().Unix()
+	name := a.chatName(chat, "")
+	_ = a.store.UpsertChat(Chat{JID: chat, Name: name, Kind: "group", LastTS: now})
+	a.addSystemMessage(chat, systemID(now, "joined"),
+		"joined group via invite link", now)
+	return chat, nil
 }
 
 // ForgetChat removes a chat from local history without touching the phone.

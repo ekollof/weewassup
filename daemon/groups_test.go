@@ -110,6 +110,21 @@ func TestChatInfo(t *testing.T) {
 	}
 }
 
+func TestJoinGroupValidation(t *testing.T) {
+	a := &App{mock: true}
+	ctx := context.Background()
+	if _, err := a.JoinGroup(ctx, ""); err == nil {
+		t.Fatal("empty join link accepted")
+	}
+	if _, err := a.JoinGroup(ctx, "https://example.com/group"); err == nil {
+		t.Fatal("non-WhatsApp link accepted")
+	}
+	if _, err := a.JoinGroup(ctx,
+		"https://chat.whatsapp.com/abc123"); err == nil {
+		t.Fatal("mock group join unexpectedly succeeded")
+	}
+}
+
 func TestUpdateGroupRejectsNonGroup(t *testing.T) {
 	a := &App{}
 	if _, err := a.UpdateGroup(context.Background(), "123@s.whatsapp.net",

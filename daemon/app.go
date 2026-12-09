@@ -416,6 +416,8 @@ func (a *App) handle(c *wsClient, req request) {
 	case "clear":
 		resp.Chat = req.Chat
 		err = a.ClearLocalChat(ctx, req.Chat)
+	case "join":
+		resp.Chat, err = a.JoinGroup(ctx, req.Text)
 	case "version":
 		resp.Version = version
 	case "names":
