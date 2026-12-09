@@ -11,19 +11,20 @@ import (
 )
 
 type request struct {
-	ID        int64  `json:"id"`
-	Cmd       string `json:"cmd"`
-	Chat      string `json:"chat,omitempty"`
-	Text      string `json:"text,omitempty"`
-	Phone     string `json:"phone,omitempty"`
-	Path      string `json:"path,omitempty"`
-	Caption   string `json:"caption,omitempty"`
-	MessageID string `json:"message_id,omitempty"`
-	Sender    string `json:"sender,omitempty"`
-	State     string `json:"state,omitempty"`
-	TS        int64  `json:"ts,omitempty"`
-	Limit     int    `json:"limit,omitempty"`
-	Before    int64  `json:"before,omitempty"`
+	ID           int64    `json:"id"`
+	Cmd          string   `json:"cmd"`
+	Chat         string   `json:"chat,omitempty"`
+	Text         string   `json:"text,omitempty"`
+	Phone        string   `json:"phone,omitempty"`
+	Path         string   `json:"path,omitempty"`
+	Caption      string   `json:"caption,omitempty"`
+	MessageID    string   `json:"message_id,omitempty"`
+	Sender       string   `json:"sender,omitempty"`
+	State        string   `json:"state,omitempty"`
+	TS           int64    `json:"ts,omitempty"`
+	Limit        int      `json:"limit,omitempty"`
+	Before       int64    `json:"before,omitempty"`
+	Participants []string `json:"participants,omitempty"`
 }
 
 type Response struct {
@@ -34,6 +35,7 @@ type Response struct {
 	State         string    `json:"state,omitempty"`
 	Me            string    `json:"me,omitempty"`
 	Chat          string    `json:"chat,omitempty"`
+	Name          string    `json:"name,omitempty"`
 	Version       string    `json:"version,omitempty"`
 	Chats         []Chat    `json:"chats,omitempty"`
 	Messages      []Message `json:"messages,omitempty"`

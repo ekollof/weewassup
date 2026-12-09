@@ -14,9 +14,9 @@ maintainable.
 receipts, contact/group names, initial history sync, local history, image /
 video / audio / document download, file upload, `/icat` previews with
 click-to-open, reactions, edits/deletes, view-once markers, group system
-messages (live and in history), mention rendering/highlights, read-only
-WhatsApp channels, presence for focused direct chats, and offline re-parsing
-are implemented. Typing uses WeeChat's built-in typing plugin.
+messages (live and in history), group management, mention rendering/highlights,
+read-only WhatsApp channels, presence for focused direct chats, and offline
+re-parsing are implemented. Typing uses WeeChat's built-in typing plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
 > unofficial client; use it at your own risk (WhatsApp can restrict or ban
@@ -115,6 +115,12 @@ Logout / unlink:
 | `/cwassup history [count]` | Load local history into the current chat |
 | `/cwassup resync [count]` | Re-fetch recent history from the phone; repairs sender names |
 | `/cwassup reparse [-all] [count]` | Re-run the parser over stored raw protobufs |
+| `/cwassup create "<name>" <phone\|jid> [...]` | Create a group with those participants |
+| `/cwassup add <phone\|jid> [...]` | Add members to the current group |
+| `/cwassup remove <phone\|jid> [...]` | Remove members from the current group |
+| `/cwassup promote <phone\|jid> [...]` | Make members group admins |
+| `/cwassup demote <phone\|jid> [...]` | Remove admin rights from members |
+| `/cwassup leave -yes` | Leave the current group |
 | `/cwassup send <text>` | Send text to the current chat |
 | `/cwassup react <emoji> [id]` | React to a message, defaulting to the latest message in the current chat |
 | `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |
@@ -163,6 +169,14 @@ expiry timers, so stale states disappear on their own.
 Focusing a direct chat also subscribes to that contact's presence. Online,
 offline and last-seen state appear in the buffer title. WhatsApp privacy
 settings can hide last seen; the title then only shows online or offline.
+
+## Group management
+
+`/cwassup create "Name" <phone|jid> ...` creates a group; open the resulting
+buffer to use it. In a group buffer, `/cwassup add`, `remove`, `promote` and
+`demote` take one or more phone numbers or JIDs, and `/cwassup leave -yes`
+leaves the group. Phone numbers may be entered with spaces or a leading `+`.
+Changes made from the phone still appear as grey system lines.
 
 ## Channels
 

@@ -326,6 +326,14 @@ func (a *App) handle(c *wsClient, req request) {
 		err = a.SendTyping(ctx, req.Chat, req.State)
 	case "presence":
 		a.SubscribePresence(ctx, req.Chat)
+	case "create":
+		resp.Chat, resp.Name, err = a.CreateGroup(ctx, req.Text, req.Participants)
+	case "add", "remove", "promote", "demote":
+		resp.Chat = req.Chat
+		resp.Updated, err = a.UpdateGroup(ctx, req.Chat, req.Cmd, req.Participants)
+	case "leave":
+		resp.Chat = req.Chat
+		err = a.LeaveGroup(ctx, req.Chat)
 	case "version":
 		resp.Version = version
 	case "names":
