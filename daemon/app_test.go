@@ -506,6 +506,62 @@ func TestForwardMedia(t *testing.T) {
 	}
 }
 
+func TestForwardLinkPreview(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	src := "a@s.whatsapp.net"
+	dst := "b@s.whatsapp.net"
+	srcMsg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        proto.String("https://example.com"),
+		Title:       proto.String("Example"),
+		Description: proto.String("An example page"),
+		MatchedText: proto.String("https://example.com"),
+		ContextInfo: &waE2E.ContextInfo{
+			StanzaID: proto.String("old-quote"),
+		},
+	}}
+	if _, err := s.InsertMessage(Message{
+		Chat: src, ID: "m1", TS: 1,
+		Text:   "https://example.com [link: Example]",
+		FromMe: true, Raw: marshalRaw(srcMsg),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{mock: true, store: s, hub: newHub()}
+	if err := a.ForwardMessage(context.Background(), dst, src, "m1"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages(dst, 10, 0)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("forwarded messages = %+v, %v", msgs, err)
+	}
+	_, raw, err := s.MessageContent(dst, msgs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got waE2E.Message
+	if err := proto.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	e := got.GetExtendedTextMessage()
+	if e == nil || e.GetTitle() != "Example" ||
+		e.GetDescription() != "An example page" ||
+		e.GetText() != "https://example.com" {
+		t.Fatalf("forwarded preview = %+v", e)
+	}
+	if !e.GetContextInfo().GetIsForwarded() ||
+		e.GetContextInfo().GetQuotedMessage() != nil {
+		t.Fatalf("forwarded context = %+v", e.GetContextInfo())
+	}
+	if !strings.Contains(msgs[0].Text, "[forwarded]") ||
+		!strings.Contains(msgs[0].Text, "[link: Example]") {
+		t.Fatalf("forwarded text = %q", msgs[0].Text)
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

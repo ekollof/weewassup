@@ -631,22 +631,36 @@ func (a *App) ForwardMessage(ctx context.Context, targetChat, sourceChat, id str
 		mediaName = name
 		mediaSize = int64(len(data))
 	} else {
-		text := src.Text
+		var preview *waE2E.ExtendedTextMessage
+		text := ""
 		if len(src.Raw) > 0 {
 			var raw waE2E.Message
 			if proto.Unmarshal(src.Raw, &raw) == nil {
-				if extracted := extractText(&raw); extracted != "" {
-					text = extracted
+				if e := unwrapContent(&raw).GetExtendedTextMessage(); e != nil {
+					preview = proto.Clone(e).(*waE2E.ExtendedTextMessage)
+					preview.ContextInfo = nil
+					text = e.GetText()
+				} else if conversation := unwrapContent(&raw).GetConversation(); conversation != "" {
+					text = conversation
 				}
 			}
 		}
+		if text == "" {
+			text = stripLinkLabel(src.Text)
+		}
 		text = strings.TrimPrefix(text, "[forwarded] ")
-		if text == "" || text == "[deleted]" {
+		if text == "" && (preview == nil || (preview.GetTitle() == "" &&
+			preview.GetDescription() == "" && preview.GetMatchedText() == "")) {
 			return fmt.Errorf("nothing to forward")
 		}
-		msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
-			Text: proto.String(text),
-		}}
+		if preview != nil {
+			preview.Text = proto.String(text)
+			msg = &waE2E.Message{ExtendedTextMessage: preview}
+		} else {
+			msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+				Text: proto.String(text),
+			}}
+		}
 		attachForwardContext(msg, expiration)
 	}
 	var resp whatsmeow.SendResponse
@@ -1660,6 +1674,19 @@ func linkPreviewText(e *waE2E.ExtendedTextMessage) string {
 		return "[link: " + title + "]"
 	}
 	return text + " [link: " + title + "]"
+}
+
+// stripLinkLabel removes the display-only preview suffix from stored text
+// when the original protobuf is unavailable.
+func stripLinkLabel(text string) string {
+	if i := strings.LastIndex(text, " [link: "); i >= 0 &&
+		strings.HasSuffix(text, "]") {
+		return text[:i]
+	}
+	if strings.HasPrefix(text, "[link: ") && strings.HasSuffix(text, "]") {
+		return ""
+	}
+	return text
 }
 
 func extractText(msg *waE2E.Message) string {

@@ -291,8 +291,9 @@ other people's messages are rejected. `/cwassup edit -cancel` clears a pending
 edit.
 
 `/cwassup forward` picks a recent message and then a destination chat.
-Text messages are resent with WhatsApp's forwarded marker; media is forwarded
-by uploading the locally downloaded file again. Media without a local file is
+Text messages are resent with WhatsApp's forwarded marker; link preview
+title/description/thumbnail metadata is preserved. Media is forwarded by
+uploading the locally downloaded file again. Media without a local file is
 excluded from the picker. Forwarded messages display `[forwarded]` locally.
 
 `/cwassup delete` opens a picker of your last 20 sent messages. Selecting one
