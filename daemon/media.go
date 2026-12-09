@@ -350,6 +350,60 @@ func uploadTypeFor(kind string) whatsmeow.MediaType {
 	}
 }
 
+// MediaTargets lists media rows that can be downloaded from stored keys.
+func (a *App) MediaTargets(chat string, limit int) ([]Message, error) {
+	if chat == "" {
+		return nil, fmt.Errorf("no chat")
+	}
+	return a.store.MessagesNeedingDownload(chat, limit)
+}
+
+// DownloadMessage fetches one stored media message using its raw protobuf.
+func (a *App) DownloadMessage(ctx context.Context, chat, id string) error {
+	if chat == "" || id == "" {
+		return fmt.Errorf("no media selected")
+	}
+	if !a.mediaEnabled {
+		return fmt.Errorf("media downloads are disabled")
+	}
+	if a.mock {
+		return fmt.Errorf("media downloads are not available in mock mode")
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return errNotPaired
+	}
+	m, err := a.store.MessageForForward(chat, id)
+	if err != nil {
+		return fmt.Errorf("the media message is no longer stored")
+	}
+	if m.MediaKind == "" {
+		return fmt.Errorf("not a media message")
+	}
+	if m.MediaPath != "" {
+		return fmt.Errorf("media is already downloaded")
+	}
+	if len(m.Raw) == 0 {
+		return fmt.Errorf("no media keys stored for this message")
+	}
+	var raw waE2E.Message
+	if err := proto.Unmarshal(m.Raw, &raw); err != nil {
+		return fmt.Errorf("invalid stored media message")
+	}
+	ref := mediaRefFromMessage(&raw)
+	if ref == nil || ref.Download == nil {
+		return fmt.Errorf("no download information stored")
+	}
+	if ref.Size > maxMediaBytes {
+		return fmt.Errorf("media is larger than %d MiB", maxMediaBytes>>20)
+	}
+	event := a.downloadMedia(ctx, chat, id, ref)
+	if event == nil {
+		return fmt.Errorf("download failed; the media may have expired")
+	}
+	a.hub.broadcast(event)
+	return nil
+}
+
 func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
 	if chat == "" {
 		return fmt.Errorf("no chat")

@@ -562,6 +562,33 @@ func TestForwardLinkPreview(t *testing.T) {
 	}
 }
 
+func TestMediaTargets(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	chat := "c@s.whatsapp.net"
+	for _, m := range []Message{
+		{Chat: chat, ID: "m1", TS: 1, Text: "[image]", MediaKind: "image",
+			Raw: []byte{1, 2}},
+		{Chat: chat, ID: "m2", TS: 2, Text: "[image]", MediaKind: "image",
+			MediaPath: "/tmp/a.jpg", Raw: []byte{1}},
+		{Chat: chat, ID: "m3", TS: 3, Text: "[image]", MediaKind: "image"},
+		{Chat: chat, ID: "m4", TS: 4, Text: "text"},
+	} {
+		if _, err := s.InsertMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{store: s}
+	got, err := a.MediaTargets(chat, 10)
+	if err != nil || len(got) != 1 || got[0].ID != "m1" ||
+		len(got[0].Raw) == 0 {
+		t.Fatalf("MediaTargets() = %+v, %v", got, err)
+	}
+}
+
 func TestServeDoesNotRemoveNonSocketPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "weewassup.sock")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {

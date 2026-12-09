@@ -634,6 +634,40 @@ FROM messages WHERE chat = ? AND id = ?
 	return m, err
 }
 
+// MessagesNeedingDownload returns media rows whose file is missing and whose
+// raw protobuf can still provide download keys.
+func (s *Store) MessagesNeedingDownload(chat string, limit int) ([]Message, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.db.Query(`
+SELECT chat, id, sender, sender_name, ts, text, from_me, is_group,
+       media_kind, media_path, media_mime, media_name, media_size, raw_message
+FROM messages
+WHERE chat = ? AND media_kind <> '' AND media_path = ''
+  AND length(raw_message) > 0
+  AND (expires_at = 0 OR expires_at > CAST(strftime('%s','now') AS INTEGER))
+ORDER BY ts DESC LIMIT ?`, chat, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		var fromMe, isGroup int
+		if err := rows.Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS,
+			&m.Text, &fromMe, &isGroup, &m.MediaKind, &m.MediaPath,
+			&m.MediaMIME, &m.MediaName, &m.MediaSize, &m.Raw); err != nil {
+			return nil, err
+		}
+		m.FromMe = fromMe != 0
+		m.IsGroup = isGroup != 0
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) SetChatName(jid, name string) error {
 	if name == "" {
 		return nil

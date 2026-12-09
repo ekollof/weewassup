@@ -332,6 +332,12 @@ func (a *App) handle(c *wsClient, req request) {
 	case "forward":
 		resp.Chat = req.Chat
 		err = a.ForwardMessage(ctx, req.Chat, req.Source, req.MessageID)
+	case "mediatargets":
+		resp.Chat = req.Chat
+		resp.Messages, err = a.MediaTargets(req.Chat, req.Limit)
+	case "download":
+		resp.Chat = req.Chat
+		err = a.DownloadMessage(ctx, req.Chat, req.MessageID)
 	case "edit":
 		resp.Chat = req.Chat
 		err = a.EditMessage(ctx, req.Chat, req.MessageID, req.Text)

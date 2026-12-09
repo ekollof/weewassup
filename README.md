@@ -143,6 +143,7 @@ Logout / unlink:
 | `/cwassup react <emoji> [id]` | React to a message, defaulting to the latest message in the current chat |
 | `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |
 | `/cwassup upload <file> [caption]` | Send a file to the current chat |
+| `/cwassup download` | Pick stored media without a local file and download it |
 | `/cwassup read` | Mark the current chat read |
 | `/cwassup quit` | Stop `weewassupd` |
 | `/cwassup debug` | Toggle raw JSON traffic logging |
@@ -355,6 +356,10 @@ Media from the **initial history sync** is stored as a summary (kind, MIME,
 name, size) but not downloaded: the sync blob does not retain the media keys
 after ingestion, and old WhatsApp media is frequently expired. Live media is
 downloaded normally.
+
+`/cwassup download` lists stored media that still has raw protobuf keys but no
+local file, and downloads the selected item on demand. Old media URLs often
+return 403; `/cwassup resync` is still the better option for a recent batch.
 
 `tools/icat.py` is vendored (MIT, see `tools/README.md`). `make install-icat`
 installs it only when no `icat.py` exists, so it will not overwrite a working
