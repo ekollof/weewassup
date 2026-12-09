@@ -113,6 +113,7 @@ Logout / unlink:
 | `/cwassup status` | Connection, account and local database counts |
 | `/cwassup chats` | List known chats |
 | `/cwassup names` | Refresh DM names from contacts |
+| `/cwassup syncstate` | Force a full replay of deleted/muted/archived chat state |
 | `/cwassup open <name\|jid\|phone>` | Open a chat or start a DM |
 | `/cwassup history [count]` | Load local history into the current chat |
 | `/cwassup more [count]` | Load older local history (up to 1000 messages) |
@@ -279,6 +280,14 @@ the latest incoming message.
 `/cwassup delete` opens a picker of your last 20 sent messages. Selecting one
 asks for confirmation, then revokes it for everyone through WhatsApp. Deleted
 and expired messages are excluded from the picker.
+
+On every connect the daemon refreshes contacts and newsletter metadata, group
+names and disappearing-message timers, and fetches missed mute/archive/delete
+app-state changes. It does not resync every chat's message history on connect;
+that would hammer the phone. Per-chat history repair still happens on focus
+when sender metadata is missing, and `/cwassup resync` remains manual.
+`/cwassup syncstate` forces a full app-state replay to clean up state that
+changed before this handling existed.
 
 ## Media
 

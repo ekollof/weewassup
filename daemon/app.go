@@ -127,6 +127,7 @@ func (a *App) buildClient(ctx context.Context) error {
 		return fmt.Errorf("load device: %w", err)
 	}
 	cli := whatsmeow.NewClient(device, waLog.Noop)
+	cli.EmitAppStateEventsOnFullSync = true
 	cli.AddEventHandler(a.handleEvent)
 	a.cli = cli
 	return nil
@@ -354,6 +355,8 @@ func (a *App) handle(c *wsClient, req request) {
 	case "members":
 		resp.Chat = req.Chat
 		resp.Members, err = a.GroupMembers(ctx, req.Chat)
+	case "syncstate":
+		err = a.SyncChatState()
 	case "expire":
 		resp.Chat = req.Chat
 		var seconds int64
@@ -826,6 +829,11 @@ func (a *App) ensureGroup(jid string) {
 		a.groupAnnouncements[jid] = info.IsAnnounce && info.IsDefaultSubGroup
 		a.mu.Unlock()
 		a.rememberGroup(jid, info.Name)
+		seconds := int64(0)
+		if info.IsEphemeral {
+			seconds = int64(info.DisappearingTimer)
+		}
+		a.applyChatExpiration(jid, seconds)
 		// GetGroupInfo also populates whatsmeow's LID-to-phone mappings for
 		// participants. Revisit stored sender names now that those mappings
 		// are available.

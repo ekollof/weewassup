@@ -836,6 +836,11 @@ wassup_handle_response(struct json_object *obj)
                       wassup_jll(obj, "updated", 0),
                       wassup_jll(obj, "updated", 0) == 1 ? "" : "s");
     }
+    else if (strcmp(cmd, "syncstate") == 0)
+    {
+        wassup_printf("%schat app-state sync complete",
+                      weechat_prefix("network"));
+    }
     else if (strcmp(cmd, "history") == 0)
     {
         wassup_handle_history(obj, wassup_jstr(obj, "chat"));
@@ -1827,6 +1832,7 @@ wassup_cmd_help(void)
     wassup_printf("  status               Show connection and local history status");
     wassup_printf("  chats                List known chats");
     wassup_printf("  names                Refresh DM names from contacts");
+    wassup_printf("  syncstate            Re-sync deleted/muted/archived chat state");
     wassup_printf("  open <name|jid>      Open a known chat, or start a DM by phone/JID");
     wassup_printf("  history [count]      Load local history into the current chat");
     wassup_printf("  more [count]         Load older local history into the current chat");
@@ -2086,6 +2092,16 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                                        json_object_new_int(50));
                 wassup_request_send(wassup_account, request);
             }
+        }
+    }
+    else if (weechat_strcasecmp(cmd, "syncstate") == 0)
+    {
+        request = wassup_request_new(wassup_account, "syncstate");
+        if (request)
+        {
+            wassup_request_send(wassup_account, request);
+            wassup_printf("%srequesting a full chat app-state sync...",
+                          weechat_prefix("network"));
         }
     }
     else if (weechat_strcasecmp(cmd, "history") == 0)
@@ -2883,7 +2899,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
     weechat_hook_command(
         "cwassup",
         "WhatsApp commands",
-        "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
+        "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|syncstate|open|"
         "history|more [count]|search [-all] <text>|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
         "send|reply <text>|delete|react <emoji> [id]|unreact [id]|upload|read|quit|debug|version|help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
@@ -2894,6 +2910,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "status:       Connection and local history status\n"
         "chats:        List known chats\n"
         "names:        Refresh DM display names from contacts\n"
+        "syncstate:    Re-sync deleted/muted/archived chat state\n"
         "open:         Open a chat, or start a DM with a phone number/JID\n"
         "history:      Load local history into the current chat\n"
         "more:         Load older local history into the current chat\n"
@@ -2926,7 +2943,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         "help:         This help\n"
         "\n"
         "Type in a WhatsApp chat buffer to send a message.",
-        "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|open|"
+        "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|syncstate|open|"
         "history|more|search|resync|reparse|create|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|"
         "send|reply|delete|react|unreact|upload|read|quit|debug|version|help",
         &wassup_command_cb, NULL, NULL);

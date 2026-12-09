@@ -557,6 +557,8 @@ func (a *App) handleEvent(raw any) {
 		a.setState("connected", me, "")
 		go a.syncContacts()
 		go a.syncNewsletters()
+		go a.syncChatState()
+		go a.syncGroups()
 	case *events.Disconnected:
 		a.setState("disconnected", "", "")
 	case *events.LoggedOut:
