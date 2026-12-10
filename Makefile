@@ -105,5 +105,9 @@ uninstall:
 
 test: all
 	./tests/run.sh
+	./tests/run_completion.sh
 
-.PHONY: all clean install install-icat uninstall asan asan-install test
+test-completion: all
+	./tests/run_completion.sh
+
+.PHONY: all clean install install-icat uninstall asan asan-install test test-completion
