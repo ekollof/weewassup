@@ -43,11 +43,16 @@ limits or needs a real account to verify.
 
 ## Blocked by WhatsApp protocol limits (documented, not faked)
 
-- [ ] Newsletter live updates are implemented (including `/cwassup follow`
-  from an invite link) but unverified against a real channel: the test
-  account follows no channels. Follow one with `/cwassup follow
-  https://whatsapp.com/channel/<code>` and wait for a live post to confirm
-  end-to-end. Code path: `daemon/newsletter.go`.
+- [ ] Newsletter live updates: history fetch and the live-update ingest
+  path are verified against the WhatsApp channel (8 posts inserted on
+  sync; a live update re-fetched and deduped). Two things remain
+  unverified: (1) a brand-new post arriving via live update and being
+  inserted/broadcast — passive, needs a live post on a followed channel;
+  (2) one followed channel consistently returns an empty messages list
+  from the server (subscription registered, live subscription active,
+  still empty after subscribe-before-fetch), so its history stays empty
+  until a post arrives via live updates. Code path:
+  `daemon/newsletter.go` (ingest counts are logged there).
 - [ ] DM disappearing timers cannot be queried on demand; the daemon learns
   them from messages/protocol events (`EPHEMERAL_SETTING`). Kept in sync
   when an event arrives; `/cwassup expire` still works for setting them.

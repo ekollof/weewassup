@@ -46,12 +46,14 @@ func (a *App) syncNewsletters() {
 			continue
 		}
 		a.hub.broadcast(eventChat{Event: "chat", Chat: Chat{JID: chat, Name: name, Kind: "channel"}})
+		// Subscribe before fetching: some channels only answer the
+		// messages query once a live-update subscription is active.
+		a.subscribeNewsletterSync(ctx, gen, meta.ID)
 		if msgs, err := a.store.Messages(chat, 1, 0); err == nil && len(msgs) == 0 {
 			fctx, fcancel := context.WithTimeout(context.Background(), 30*time.Second)
 			a.fetchNewsletter(fctx, meta.ID, name, newsletterFetchCount, false)
 			fcancel()
 		}
-		a.subscribeNewsletter(gen, meta.ID, 0)
 	}
 }
 
@@ -145,10 +147,10 @@ func (a *App) FollowNewsletter(ctx context.Context, input string) (string, strin
 		return chat, name, err
 	}
 	a.hub.broadcast(eventChat{Event: "chat", Chat: Chat{JID: chat, Name: name, Kind: "channel"}})
+	a.subscribeNewsletterSync(ctx, a.currentNewsletterGeneration(), meta.ID)
 	fctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	a.fetchNewsletter(fctx, meta.ID, name, newsletterFetchCount, false)
 	cancel()
-	a.subscribeNewsletter(a.currentNewsletterGeneration(), meta.ID, 0)
 	return chat, name, nil
 }
 
@@ -192,6 +194,28 @@ func (a *App) currentNewsletterGen(gen int) bool {
 	a.newsletterMu.Lock()
 	defer a.newsletterMu.Unlock()
 	return a.newsletterGen == gen
+}
+
+// subscribeNewsletterSync subscribes to live updates inline and schedules
+// the renewal; used before a first fetch so the subscription is already
+// active when the messages query runs.
+func (a *App) subscribeNewsletterSync(ctx context.Context, gen int, jid types.JID) {
+	if a.mock || a.cli == nil || !a.cli.IsLoggedIn() || !a.currentNewsletterGen(gen) {
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	duration, err := a.cli.NewsletterSubscribeLiveUpdates(sctx, jid)
+	if err != nil {
+		log.Printf("newsletter live updates %s: %v", jid, err)
+		return
+	}
+	if duration > time.Minute {
+		duration -= 30 * time.Second
+	}
+	if duration > 0 && a.currentNewsletterGen(gen) {
+		a.subscribeNewsletter(gen, jid, duration)
+	}
 }
 
 // subscribeNewsletter asks WhatsApp for live channel updates and renews the
