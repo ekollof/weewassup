@@ -1071,6 +1071,21 @@ wassup_chat_print(struct t_wassup_chat *chat, long long ts, int from_me,
     {
         snprintf(tags, sizeof(tags), "self_msg,no_highlight,no_notify");
     }
+    else if (weechat_config_string(wassup_config.look_notify_policy) &&
+             strcmp(weechat_config_string(wassup_config.look_notify_policy),
+                    "off") == 0)
+    {
+        snprintf(tags, sizeof(tags),
+                 "no_highlight,no_notify%s",
+                 mentions_me ? ",wassup_mention" : "");
+    }
+    else if (weechat_config_string(wassup_config.look_notify_policy) &&
+             strcmp(weechat_config_string(wassup_config.look_notify_policy),
+                    "mentions") == 0 &&
+             !mentions_me)
+    {
+        snprintf(tags, sizeof(tags), "no_highlight,no_notify");
+    }
     else if (mentions_me && chat->muted)
     {
         snprintf(tags, sizeof(tags),

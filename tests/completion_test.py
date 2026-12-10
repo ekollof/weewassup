@@ -18,7 +18,7 @@ def run(data, remaining_calls):
         return weechat.WEECHAT_RC_OK
     cases = [
         ("/cwassup sea", "/cwassup search ", "subcommand"),
-        ("/cwassup lo", "/cwassup logout ", "subcommand prefix"),
+        ("/cwassup logo", "/cwassup logout ", "subcommand prefix"),
         ("/cwassup logout -", "/cwassup logout -yes ", "fixed option"),
         ("/cwassup invite -", "/cwassup invite -reset ", "fixed option 2"),
         ("/cwassup expire 2", "/cwassup expire 24h ", "expire value"),

@@ -32,6 +32,10 @@ struct t_wassup_config
     struct t_config_option *look_color_self;
     struct t_config_option *look_color_system;
     struct t_config_option *look_color_error;
+    struct t_config_option *look_presence_auto_subscribe;
+    struct t_config_option *look_media_max_age_days;
+    struct t_config_option *look_media_max_size_mib;
+    struct t_config_option *look_notify_policy;
 };
 
 struct t_wassup_chat
@@ -52,6 +56,7 @@ struct t_wassup_chat
     int unread;
     int muted;
     int archived;
+    int pinned;
     int online; /* -1 unknown, 0 offline, 1 online */
     long long last_seen;
     int history_loaded;

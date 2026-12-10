@@ -18,7 +18,7 @@ struct wassup_emoji_entry
 
 enum { WASSUP_EMOJI_BUCKETS = 512 };
 static struct wassup_emoji_entry *wassup_emoji_buckets[WASSUP_EMOJI_BUCKETS];
-static int wassup_emoji_count;
+static int wassup_emoji_total;
 
 static unsigned int
 wassup_emoji_hash(const char *name)
@@ -63,7 +63,7 @@ wassup_emoji_add(const char *name, const char *unicode)
     }
     entry->next = wassup_emoji_buckets[bucket];
     wassup_emoji_buckets[bucket] = entry;
-    wassup_emoji_count++;
+    wassup_emoji_total++;
 }
 
 static const char *
@@ -98,7 +98,7 @@ wassup_emoji_unload(void)
         }
         wassup_emoji_buckets[i] = NULL;
     }
-    wassup_emoji_count = 0;
+    wassup_emoji_total = 0;
 }
 
 void
@@ -183,7 +183,7 @@ wassup_emoji_replace(const char *text)
 
     if (!text)
         return strdup("");
-    if (wassup_emoji_count == 0)
+    if (wassup_emoji_total == 0)
         return strdup(text);
     result = malloc(strlen(text) * 8 + 1);
     if (!result)
@@ -234,6 +234,50 @@ wassup_emoji_replace(const char *text)
     }
     *dst = '\0';
     return result;
+}
+
+int
+wassup_emoji_count(void)
+{
+    return wassup_emoji_total;
+}
+
+static int
+wassup_emoji_name_cmp(const void *a, const void *b)
+{
+    const struct wassup_emoji_entry *ea =
+        *(struct wassup_emoji_entry * const *)a;
+    const struct wassup_emoji_entry *eb =
+        *(struct wassup_emoji_entry * const *)b;
+
+    return strcmp(ea->name, eb->name);
+}
+
+void
+wassup_emoji_foreach(wassup_emoji_each_cb cb, void *data)
+{
+    struct wassup_emoji_entry **all;
+    struct wassup_emoji_entry *entry;
+    size_t count = 0, i;
+    int bucket;
+
+    if (!cb || wassup_emoji_total == 0)
+        return;
+    all = malloc((size_t)wassup_emoji_total * sizeof(*all));
+    if (!all)
+        return;
+    for (bucket = 0; bucket < WASSUP_EMOJI_BUCKETS; bucket++)
+    {
+        for (entry = wassup_emoji_buckets[bucket]; entry; entry = entry->next)
+        {
+            if (count < (size_t)wassup_emoji_total)
+                all[count++] = entry;
+        }
+    }
+    qsort(all, count, sizeof(*all), &wassup_emoji_name_cmp);
+    for (i = 0; i < count; i++)
+        cb(all[i]->name, all[i]->unicode, data);
+    free(all);
 }
 
 void

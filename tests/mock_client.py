@@ -105,6 +105,55 @@ def main():
     finally:
         os.unlink(media_path)
 
+    # Polls: seeded poll is votable, new poll can be created and voted on.
+    rid = c.send("polltargets", chat=dm["jid"], limit=10)
+    resp = c.wait(rid)
+    assert resp["ok"] and resp.get("polls"), resp
+    poll = resp["polls"][0]
+    assert poll.get("options") == ["Pizza", "Sushi"], poll
+    rid = c.send("vote", chat=dm["jid"], message_id=poll["id"],
+                 options=["Sushi"])
+    resp = c.wait(rid)
+    assert resp["ok"], resp
+    rid = c.send("poll", chat=dm["jid"], text="When?",
+                 options=["Now", "Later"], max_selections=1)
+    resp = c.wait(rid)
+    assert resp["ok"], resp
+
+    # Star an existing message, then list starred.
+    rid = c.send("star", chat=dm["jid"], message_id="mock-a1")
+    resp = c.wait(rid)
+    assert resp["ok"], resp
+    rid = c.send("starred", chat=dm["jid"], limit=10)
+    resp = c.wait(rid)
+    assert resp["ok"] and any(m["id"] == "mock-a1" for m in resp["messages"]), resp
+
+    # Location and contact cards become stored messages.
+    rid = c.send("location", chat=dm["jid"], lat=52.370216, lng=4.895168,
+                 text="Example Cafe")
+    resp = c.wait(rid)
+    assert resp["ok"], resp
+    rid = c.send("contact", chat=dm["jid"], text="Alice Example",
+                 phone="+15551230001")
+    resp = c.wait(rid)
+    assert resp["ok"], resp
+
+    # Pin the DM chat; it should sort first afterwards.
+    rid = c.send("pinchat", chat=dm["jid"])
+    resp = c.wait(rid)
+    assert resp["ok"], resp
+    rid = c.send("chats")
+    resp = c.wait(rid)
+    assert resp["ok"] and resp["chats"][0]["jid"] == dm["jid"], resp
+    assert resp["chats"][0].get("pinned"), resp
+
+    # Export in JSON format.
+    rid = c.send("export", chat=dm["jid"], format="json")
+    resp = c.wait(rid)
+    assert resp["ok"] and resp["name"].endswith(".json"), resp
+    with open(resp["name"]) as f:
+        assert "integration test" in f.read()
+
     rid = c.send("quit")
     resp = c.wait(rid)
     assert resp["ok"], resp

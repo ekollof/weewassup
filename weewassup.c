@@ -56,6 +56,8 @@ static struct wassup_picker_entry *wassup_chat_entries(const char *needle,
                                                        size_t *out_count);
 static void wassup_open_select_cb(const struct wassup_picker_entry *entry,
                                   void *data);
+static void wassup_participants_add(const char *jid, const char *name);
+static void wassup_participants_clear(void);
 
 static const char *
 wassup_jstr(struct json_object *obj, const char *key)
@@ -384,6 +386,7 @@ wassup_print_chat_list(struct json_object *chats)
         int unread = (int)wassup_jll(c, "unread", 0);
         int muted = wassup_jbool(c, "muted");
         int archived = wassup_jbool(c, "archived");
+        int pinned = wassup_jbool(c, "pinned");
         char name_buf[256];
         char jid_buf[256];
         const char *kind_text;
@@ -401,11 +404,12 @@ wassup_print_chat_list(struct json_object *chats)
         else if (kind && strcmp(kind, "channel") == 0)
             kind_text = "chan ";
 
-        wassup_printf("  %s%-28s%s %s%s%s%s%s%s",
+        wassup_printf("  %s%-28s%s %s%s%s%s%s%s%s",
                       weechat_color("white"),
                       name_buf,
                       weechat_color("reset"),
                       kind_text,
+                      pinned ? "  [pinned]" : "",
                       unread > 0 ? "  " : "",
                       unread > 0 ? "[unread]" : "",
                       muted ? "  [muted]" : "",
@@ -563,6 +567,7 @@ wassup_handle_chat(struct json_object *obj)
         return;
     chat->muted = muted;
     chat->archived = archived;
+    chat->pinned = wassup_jbool(obj, "pinned");
     /* A focused chat is read, even if a chat event races the receipt. */
     if (chat->buffer && weechat_current_buffer() == chat->buffer)
         unread = 0;
@@ -854,6 +859,106 @@ wassup_download_select_cb(const struct wassup_picker_entry *entry, void *data)
 
 static int wassup_pin_action;
 static char wassup_pin_chat[256];
+static char wassup_poll_chat[256];
+static char wassup_vote_poll_id[256];
+static char wassup_flag_chat[256];
+static char wassup_flag_cmd[16];
+static long long wassup_upload_id;
+
+static void
+wassup_vote_option_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    struct json_object *request;
+    struct json_object *options;
+
+    (void)data;
+    if (!entry || !entry->value[0] || !wassup_poll_chat[0] ||
+        !wassup_vote_poll_id[0])
+        return;
+    request = wassup_request_new(wassup_account, "vote");
+    if (!request)
+        return;
+    json_object_object_add(request, "chat",
+                           json_object_new_string(wassup_poll_chat));
+    json_object_object_add(request, "message_id",
+                           json_object_new_string(wassup_vote_poll_id));
+    options = json_object_new_array();
+    if (options)
+    {
+        json_object_array_add(options, json_object_new_string(entry->value));
+        json_object_object_add(request, "options", options);
+    }
+    wassup_request_send(wassup_account, request);
+}
+
+/* entry->aux carries the poll options joined with commas (see the
+ * polltargets response handler). */
+static void
+wassup_poll_select_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    struct wassup_picker_entry options[12];
+    char copy[256];
+    char *save = NULL;
+    char *token;
+    size_t count = 0;
+
+    (void)data;
+    if (!entry || !entry->value[0])
+        return;
+    snprintf(wassup_vote_poll_id, sizeof(wassup_vote_poll_id), "%s",
+             entry->value);
+    snprintf(copy, sizeof(copy), "%s", entry->aux);
+    for (token = strtok_r(copy, ",", &save);
+         token && count < sizeof(options) / sizeof(options[0]);
+         token = strtok_r(NULL, ",", &save))
+    {
+        struct wassup_picker_entry *option = &options[count++];
+
+        wassup_trim_whitespace(token);
+        if (!token[0])
+        {
+            count--;
+            continue;
+        }
+        snprintf(option->label, sizeof(option->label), "%s", token);
+        snprintf(option->value, sizeof(option->value), "%s", token);
+        option->selectable = 1;
+    }
+    if (count == 0)
+    {
+        wassup_error("this poll has no options we can vote on");
+        return;
+    }
+    wassup_picker_open("vote-option", "Vote", options, count,
+                       &wassup_vote_option_cb, NULL, NULL);
+}
+
+static void
+wassup_flag_select_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    struct json_object *request;
+
+    (void)data;
+    if (!entry || !entry->value[0] || !wassup_flag_chat[0] ||
+        !wassup_flag_cmd[0])
+        return;
+    request = wassup_request_new(wassup_account, wassup_flag_cmd);
+    if (!request)
+        return;
+    json_object_object_add(request, "chat",
+                           json_object_new_string(wassup_flag_chat));
+    json_object_object_add(request, "message_id",
+                           json_object_new_string(entry->value));
+    wassup_request_send(wassup_account, request);
+}
+
+static void
+wassup_flagged_select_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    (void)data;
+    if (entry && entry->value[0])
+        wassup_cmd_open(entry->value);
+}
 
 static void
 wassup_pin_select_cb(const struct wassup_picker_entry *entry, void *data)
@@ -898,29 +1003,63 @@ wassup_react_emoji_cb(const struct wassup_picker_entry *entry, void *data)
     wassup_request_send(wassup_account, request);
 }
 
+struct wassup_react_build
+{
+    struct wassup_picker_entry *entries;
+    size_t count;
+    size_t capacity;
+};
+
+static void
+wassup_react_add_emoji(const char *name, const char *unicode, void *data)
+{
+    struct wassup_react_build *build = data;
+    struct wassup_picker_entry *entry;
+
+    if (!build || build->count >= build->capacity || !unicode || !unicode[0])
+        return;
+    entry = &build->entries[build->count++];
+    snprintf(entry->label, sizeof(entry->label), "%s :%s:", unicode, name);
+    snprintf(entry->sublabel, sizeof(entry->sublabel), ":%s:", name);
+    snprintf(entry->value, sizeof(entry->value), "%s", unicode);
+    entry->selectable = 1;
+    wassup_utf8_trim(entry->label);
+    wassup_utf8_trim(entry->sublabel);
+}
+
 static void
 wassup_react_target_cb(const struct wassup_picker_entry *entry, void *data)
 {
     static const char *emojis[] = {
         "👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "👎",
     };
-    struct wassup_picker_entry actions[8];
+    struct wassup_react_build build;
     size_t i;
 
     (void)data;
     if (!entry || !entry->value[0])
         return;
     snprintf(wassup_react_id, sizeof(wassup_react_id), "%s", entry->value);
-    memset(actions, 0, sizeof(actions));
+    memset(&build, 0, sizeof(build));
+    /* The picker caps entries at 500; common reactions come first, then
+     * weemoji names in order, searchable by typing in the picker. */
+    build.capacity = sizeof(emojis) / sizeof(emojis[0]) + 492;
+    build.entries = calloc(build.capacity, sizeof(*build.entries));
+    if (!build.entries)
+        return;
     for (i = 0; i < sizeof(emojis) / sizeof(emojis[0]); i++)
     {
-        snprintf(actions[i].label, sizeof(actions[i].label), "%s", emojis[i]);
-        snprintf(actions[i].value, sizeof(actions[i].value), "%s", emojis[i]);
-        actions[i].selectable = 1;
+        struct wassup_picker_entry *action = &build.entries[build.count++];
+
+        snprintf(action->label, sizeof(action->label), "%s", emojis[i]);
+        snprintf(action->sublabel, sizeof(action->sublabel), "common");
+        snprintf(action->value, sizeof(action->value), "%s", emojis[i]);
+        action->selectable = 1;
     }
-    wassup_picker_open("react", "React", actions,
-                       sizeof(emojis) / sizeof(emojis[0]),
-                       &wassup_react_emoji_cb, NULL, NULL);
+    wassup_emoji_foreach(&wassup_react_add_emoji, &build);
+    wassup_picker_open("react", "React (type to search)", build.entries,
+                       build.count, &wassup_react_emoji_cb, NULL, NULL);
+    free(build.entries);
 }
 
 static int wassup_contacts_add_mode;
@@ -1279,6 +1418,7 @@ wassup_handle_response(struct json_object *obj)
                              role ? role : "member");
                     entry->value_int = me;
                     entry->selectable = 1;
+                    wassup_participants_add(jid, name);
                     wassup_sanitize_text(entry->label);
                     wassup_sanitize_text(entry->sublabel);
                     wassup_utf8_trim(entry->label);
@@ -1453,8 +1593,10 @@ wassup_handle_response(struct json_object *obj)
             int unread = (int)wassup_jll(info, "unread", 0);
             int muted = wassup_jbool(info, "muted");
             int archived = wassup_jbool(info, "archived");
+            int pinned = wassup_jbool(info, "pinned");
             int announce = wassup_jbool(info, "announce");
             int locked = wassup_jbool(info, "locked");
+            const char *description = wassup_jstr(info, "description");
             char when[32] = "";
 
             if (ts > 0)
@@ -1471,15 +1613,221 @@ wassup_handle_response(struct json_object *obj)
             wassup_printf("  type=%s  unread=%d  last=%s",
                           (kind && kind[0]) ? kind : "dm", unread,
                           when[0] ? when : "-");
-            wassup_printf("  muted=%s  archived=%s  disappearing=%s",
+            wassup_printf("  muted=%s  archived=%s  pinned=%s  "
+                          "disappearing=%s",
                           muted ? "yes" : "no", archived ? "yes" : "no",
+                          pinned ? "yes" : "no",
                           (expires && expires[0]) ? expires : "off");
             if (kind && strcmp(kind, "group") == 0)
                 wassup_printf("  members=%lld  admins=%lld  announce=%s  "
                               "locked=%s",
                               members, admins, announce ? "yes" : "no",
                               locked ? "yes" : "no");
+            if (description && description[0])
+                wassup_printf("  description: %s", description);
         }
+    }
+    else if (strcmp(cmd, "polltargets") == 0)
+    {
+        struct json_object *polls = NULL;
+
+        if (json_object_object_get_ex(obj, "polls", &polls) &&
+            json_object_is_type(polls, json_type_array))
+        {
+            size_t i, size = json_object_array_length(polls);
+            const char *chat_jid = wassup_jstr(obj, "chat");
+
+            if (size == 0)
+            {
+                wassup_printf("%sno polls in this chat",
+                              weechat_prefix("network"));
+            }
+            else
+            {
+                struct wassup_picker_entry *entries =
+                    calloc(size, sizeof(*entries));
+                size_t count = 0;
+
+                if (!entries)
+                {
+                    wassup_error("out of memory building poll picker");
+                    return;
+                }
+                snprintf(wassup_poll_chat, sizeof(wassup_poll_chat), "%s",
+                         chat_jid ? chat_jid : "");
+                for (i = 0; i < size && count < 20; i++)
+                {
+                    struct json_object *p =
+                        json_object_array_get_idx(polls, i);
+                    const char *id = wassup_jstr(p, "id");
+                    const char *name = wassup_jstr(p, "poll_name");
+                    const char *text = wassup_jstr(p, "text");
+                    struct json_object *opts = NULL;
+                    struct wassup_picker_entry *entry = &entries[count];
+                    size_t used = 0;
+
+                    if (!id || !id[0])
+                        continue;
+                    snprintf(entry->label, sizeof(entry->label), "%s",
+                             (name && name[0]) ? name
+                                                : (text ? text : "poll"));
+                    snprintf(entry->value, sizeof(entry->value), "%s", id);
+                    entry->aux[0] = '\0';
+                    if (json_object_object_get_ex(p, "options", &opts) &&
+                        json_object_is_type(opts, json_type_array))
+                    {
+                        size_t j, n = json_object_array_length(opts);
+
+                        for (j = 0; j < n; j++)
+                        {
+                            const char *opt =
+                                json_object_array_get_idx(opts, j) &&
+                                        json_object_is_type(
+                                            json_object_array_get_idx(opts, j),
+                                            json_type_string)
+                                    ? json_object_get_string(
+                                          json_object_array_get_idx(opts, j))
+                                    : NULL;
+                            int written;
+
+                            if (!opt)
+                                continue;
+                            written = snprintf(entry->aux + used,
+                                               sizeof(entry->aux) - used,
+                                               "%s%s", used ? "," : "", opt);
+                            if (written < 0)
+                                break;
+                            used += (size_t)written;
+                        }
+                    }
+                    snprintf(entry->sublabel, sizeof(entry->sublabel),
+                             "%.191s", entry->aux);
+                    entry->selectable = 1;
+                    wassup_sanitize_text(entry->label);
+                    wassup_utf8_trim(entry->label);
+                    count++;
+                }
+                if (count == 0 ||
+                    !wassup_picker_open("poll", "Vote in a poll", entries,
+                                        count, &wassup_poll_select_cb, NULL,
+                                        NULL))
+                    wassup_error("no polls available for the vote picker");
+                free(entries);
+            }
+        }
+    }
+    else if (strcmp(cmd, "startargets") == 0 ||
+             strcmp(cmd, "keeptargets") == 0)
+    {
+        struct json_object *messages = NULL;
+
+        if (json_object_object_get_ex(obj, "messages", &messages) &&
+            json_object_is_type(messages, json_type_array))
+        {
+            size_t i, size = json_object_array_length(messages);
+            const char *chat_jid = wassup_jstr(obj, "chat");
+            struct wassup_picker_entry *entries =
+                calloc(size ? size : 1, sizeof(*entries));
+            size_t count = 0;
+
+            if (!entries)
+            {
+                wassup_error("out of memory building picker");
+                return;
+            }
+            snprintf(wassup_flag_chat, sizeof(wassup_flag_chat), "%s",
+                     chat_jid ? chat_jid : "");
+            for (i = 0; i < size && count < 20; i++)
+            {
+                struct json_object *m =
+                    json_object_array_get_idx(messages, i);
+                const char *id = wassup_jstr(m, "id");
+                const char *sender_name = wassup_jstr(m, "sender_name");
+                const char *text = wassup_jstr(m, "text");
+                struct wassup_picker_entry *entry;
+
+                if (!id || !id[0] || !text || !text[0])
+                    continue;
+                entry = &entries[count++];
+                snprintf(entry->label, sizeof(entry->label), "%s: %s",
+                         wassup_jbool(m, "from_me")
+                             ? "me"
+                             : ((sender_name && sender_name[0]) ? sender_name
+                                                               : "unknown"),
+                         text);
+                snprintf(entry->value, sizeof(entry->value), "%s", id);
+                entry->selectable = 1;
+                wassup_sanitize_text(entry->label);
+                wassup_utf8_trim(entry->label);
+            }
+            if (count == 0 ||
+                !wassup_picker_open("flag", "Pick a message", entries, count,
+                                    &wassup_flag_select_cb, NULL, NULL))
+                wassup_error("no messages available for the picker");
+            free(entries);
+        }
+    }
+    else if (strcmp(cmd, "starred") == 0 || strcmp(cmd, "kept") == 0)
+    {
+        struct json_object *messages = NULL;
+
+        if (json_object_object_get_ex(obj, "messages", &messages) &&
+            json_object_is_type(messages, json_type_array))
+        {
+            size_t i, size = json_object_array_length(messages);
+            struct wassup_picker_entry *entries =
+                calloc(size ? size : 1, sizeof(*entries));
+            size_t count = 0;
+
+            if (!entries)
+            {
+                wassup_error("out of memory building picker");
+                return;
+            }
+            for (i = 0; i < size && count < 50; i++)
+            {
+                struct json_object *m =
+                    json_object_array_get_idx(messages, i);
+                const char *chat_jid = wassup_jstr(m, "chat");
+                const char *id = wassup_jstr(m, "id");
+                const char *sender_name = wassup_jstr(m, "sender_name");
+                const char *text = wassup_jstr(m, "text");
+                struct wassup_picker_entry *entry;
+
+                if (!chat_jid || !chat_jid[0] || !text || !text[0])
+                    continue;
+                entry = &entries[count++];
+                snprintf(entry->label, sizeof(entry->label), "%s: %s",
+                         (sender_name && sender_name[0]) ? sender_name
+                                                         : "unknown",
+                         text);
+                snprintf(entry->sublabel, sizeof(entry->sublabel), "%s",
+                         id ? id : "");
+                snprintf(entry->value, sizeof(entry->value), "%s", chat_jid);
+                entry->selectable = 1;
+                wassup_sanitize_text(entry->label);
+                wassup_utf8_trim(entry->label);
+            }
+            if (count == 0 ||
+                !wassup_picker_open("flagged",
+                                    strcmp(cmd, "starred") == 0
+                                        ? "Starred messages"
+                                        : "Kept messages",
+                                    entries, count,
+                                    &wassup_flagged_select_cb, NULL, NULL))
+                wassup_error("no flagged messages in this chat");
+            free(entries);
+        }
+    }
+    else if (strcmp(cmd, "poll") == 0 || strcmp(cmd, "vote") == 0 ||
+             strcmp(cmd, "star") == 0 || strcmp(cmd, "unstar") == 0 ||
+             strcmp(cmd, "keep") == 0 || strcmp(cmd, "unkeep") == 0 ||
+             strcmp(cmd, "pinchat") == 0 || strcmp(cmd, "unpinchat") == 0 ||
+             strcmp(cmd, "groupset") == 0 || strcmp(cmd, "location") == 0 ||
+             strcmp(cmd, "contact") == 0 || strcmp(cmd, "sticker") == 0 ||
+             strcmp(cmd, "upload_cancel") == 0)
+    {
+        wassup_printf("%s%s requested", weechat_prefix("network"), cmd);
     }
     else if (strcmp(cmd, "pin") == 0 || strcmp(cmd, "unpin") == 0)
     {
@@ -2154,9 +2502,20 @@ wassup_handle_event(struct json_object *obj, const char *event)
                 wassup_chat_request_history(chat, 0);
             }
             if (kind)
+            {
+                const char *word = "edited";
+                int on = wassup_jbool(obj, "on");
+
+                if (strcmp(kind, "delete") == 0)
+                    word = "deleted";
+                else if (strcmp(kind, "star") == 0)
+                    word = on ? "starred" : "unstarred";
+                else if (strcmp(kind, "keep") == 0)
+                    word = on ? "kept" : "unkept";
                 wassup_printf("%smessage %s in %s", weechat_prefix("network"),
-                              strcmp(kind, "delete") == 0 ? "deleted" : "edited",
+                              word,
                               (chat->name && chat->name[0]) ? chat->name : chat->jid);
+            }
         }
     }
     else if (strcmp(event, "typing") == 0)
@@ -2258,6 +2617,18 @@ wassup_handle_event(struct json_object *obj, const char *event)
                     wassup_chat_reload(wassup_chat_search(wassup_account, jid));
             }
         }
+    }
+    else if (strcmp(event, "upload_progress") == 0)
+    {
+        const char *state = wassup_jstr(obj, "state");
+        const char *path = wassup_jstr(obj, "path");
+        long long percent = wassup_jll(obj, "percent", 0);
+        const char *base = path ? strrchr(path, '/') : NULL;
+
+        wassup_printf("%supload %s (%lld%%)%s%s",
+                      weechat_prefix("network"),
+                      state ? state : "?", percent,
+                      base ? " " : "", base ? base + 1 : "");
     }
     else if (strcmp(event, "error") == 0)
     {
@@ -2366,7 +2737,10 @@ wassup_spawn_daemon(void)
     {
         pid_t grandchild;
         int devnull;
-        char *argv[12];
+        char *argv[20];
+        char presence_arg[48];
+        char age_arg[48];
+        char size_arg[48];
         int n = 0;
 
         setsid();
@@ -2395,6 +2769,25 @@ wassup_spawn_daemon(void)
         argv[n++] = log;
         if (weechat_config_boolean(wassup_config.look_debug))
             argv[n++] = "--debug";
+        snprintf(presence_arg, sizeof(presence_arg),
+                 "--presence-auto-subscribe=%d",
+                 weechat_config_integer(
+                     wassup_config.look_presence_auto_subscribe));
+        argv[n++] = presence_arg;
+        if (weechat_config_integer(wassup_config.look_media_max_age_days) > 0)
+        {
+            snprintf(age_arg, sizeof(age_arg), "--media-max-age-days=%d",
+                     weechat_config_integer(
+                         wassup_config.look_media_max_age_days));
+            argv[n++] = age_arg;
+        }
+        if (weechat_config_integer(wassup_config.look_media_max_size_mib) > 0)
+        {
+            snprintf(size_arg, sizeof(size_arg), "--media-max-size-mib=%d",
+                     weechat_config_integer(
+                         wassup_config.look_media_max_size_mib));
+            argv[n++] = size_arg;
+        }
         argv[n] = NULL;
 
         if (strchr(path, '/'))
@@ -2624,6 +3017,17 @@ static int cmd_quit(const struct t_wassup_cmd_ctx *ctx);
 static int cmd_debug(const struct t_wassup_cmd_ctx *ctx);
 static int cmd_version(const struct t_wassup_cmd_ctx *ctx);
 static int cmd_help(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_poll(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_vote(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_star(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_keep(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_flagged(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_pinchat(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_groupset(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_location(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_contact(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_sticker(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_uploadcancel(const struct t_wassup_cmd_ctx *ctx);
 
 /* One row per /cwassup subcommand: dispatch, Tab completion, /help args and
  * the help listing are all generated from this table. */
@@ -2686,6 +3090,21 @@ static const struct t_wassup_command wassup_commands[] = {
     {"quit", NULL, NULL, "Stop weewassupd", cmd_quit},
     {"debug", NULL, NULL, "Toggle raw JSON logging", cmd_debug},
     {"version", NULL, NULL, "Show plugin and daemon versions", cmd_version},
+    {"poll", "[question] [options] [max]", NULL, "Create a poll, or open a guided form", cmd_poll},
+    {"vote", "[<poll-id>] <option>...", NULL, "Vote in a poll, or pick a poll", cmd_vote},
+    {"star", "[<id>]", NULL, "Star a message (picker without id)", cmd_star},
+    {"unstar", "[<id>]", NULL, "Unstar a message (picker without id)", cmd_star},
+    {"starred", NULL, NULL, "List starred messages in this chat", cmd_flagged},
+    {"keep", "[<id>]", NULL, "Keep a message in a disappearing chat", cmd_keep},
+    {"unkeep", "[<id>]", NULL, "Unkeep a message", cmd_keep},
+    {"kept", NULL, NULL, "List kept messages in this chat", cmd_flagged},
+    {"pinchat", NULL, NULL, "Pin this chat to the top of chat lists", cmd_pinchat},
+    {"unpinchat", NULL, NULL, "Unpin this chat", cmd_pinchat},
+    {"groupset", "[<field> <value>]", NULL, "Show/change group settings, or open a form", cmd_groupset},
+    {"location", "<lat> <lng> [name]", NULL, "Send a location pin", cmd_location},
+    {"contact", "<phone> [name]", NULL, "Send a contact card", cmd_contact},
+    {"sticker", "<file.webp>", "%(filename)", "Send a WebP sticker file", cmd_sticker},
+    {"upload-cancel", NULL, NULL, "Cancel the current upload", cmd_uploadcancel},
     {"help", NULL, NULL, "Show this help", cmd_help},
 };
 
@@ -4025,12 +4444,18 @@ cmd_export(const struct t_wassup_cmd_ctx *ctx)
     struct json_object *request = NULL;
 
     (void)cmd;
-    (void)argc;
     (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
             wassup_error("run this in a WhatsApp chat buffer");
+        }
+        else if (argc >= 3 &&
+                 weechat_strcasecmp(argv[2], "txt") != 0 &&
+                 weechat_strcasecmp(argv[2], "json") != 0 &&
+                 weechat_strcasecmp(argv[2], "html") != 0)
+        {
+            wassup_error("usage: /cwassup export [txt|json|html]");
         }
         else
         {
@@ -4039,6 +4464,9 @@ cmd_export(const struct t_wassup_cmd_ctx *ctx)
             {
                 json_object_object_add(request, "chat",
                                        json_object_new_string(chat->jid));
+                if (argc >= 3)
+                    json_object_object_add(request, "format",
+                                           json_object_new_string(argv[2]));
                 wassup_request_send(wassup_account, request);
             }
         }
@@ -4346,6 +4774,10 @@ cmd_upload(const struct t_wassup_cmd_ctx *ctx)
         request = wassup_request_new(wassup_account, "upload");
         if (request)
         {
+            struct json_object *id_obj = NULL;
+
+            if (json_object_object_get_ex(request, "id", &id_obj) && id_obj)
+                wassup_upload_id = json_object_get_int64(id_obj);
             json_object_object_add(request, "chat",
                                    json_object_new_string(chat->jid));
             json_object_object_add(request, "path",
@@ -4479,6 +4911,635 @@ cmd_help(const struct t_wassup_cmd_ctx *ctx)
     (void)chat;
     (void)request;
     wassup_cmd_help();
+    return WEECHAT_RC_OK;
+}
+
+static char wassup_groupset_chat[256];
+
+static int
+wassup_poll_form_submit(const struct wassup_form_field *fields, size_t count,
+                        void *data, char *error, size_t error_size)
+{
+    struct json_object *request;
+    struct json_object *options;
+    char raw[512];
+    char *save = NULL;
+    char *token;
+    int max_selections;
+
+    (void)data;
+    if (count < 2 || !fields[0].value[0] || !fields[1].value[0])
+    {
+        snprintf(error, error_size,
+                 "question and at least two options are required");
+        return -1;
+    }
+    max_selections = (count >= 3 && fields[2].value[0])
+                         ? atoi(fields[2].value)
+                         : 1;
+    request = wassup_request_new(wassup_account, "poll");
+    if (!request)
+    {
+        snprintf(error, error_size, "cannot build request");
+        return -1;
+    }
+    json_object_object_add(request, "chat",
+                           json_object_new_string(wassup_poll_chat));
+    json_object_object_add(request, "text",
+                           json_object_new_string(fields[0].value));
+    json_object_object_add(request, "max_selections",
+                           json_object_new_int(max_selections));
+    options = json_object_new_array();
+    if (!options)
+    {
+        json_object_put(request);
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    snprintf(raw, sizeof(raw), "%s", fields[1].value);
+    for (token = strtok_r(raw, ",", &save); token;
+         token = strtok_r(NULL, ",", &save))
+    {
+        wassup_trim_whitespace(token);
+        if (token[0])
+            json_object_array_add(options,
+                                  json_object_new_string(token));
+    }
+    if (json_object_array_length(options) < 2)
+    {
+        json_object_put(options);
+        json_object_put(request);
+        snprintf(error, error_size, "at least two options are required");
+        return -1;
+    }
+    json_object_object_add(request, "options", options);
+    wassup_request_send(wassup_account, request);
+    return 0;
+}
+
+static int
+wassup_groupset_form_submit(const struct wassup_form_field *fields,
+                            size_t count, void *data, char *error,
+                            size_t error_size)
+{
+    static const char *names[] = {
+        "name", "description", "locked", "announce", "expire",
+    };
+    size_t i;
+    int sent = 0;
+
+    (void)data;
+    (void)error;
+    (void)error_size;
+    for (i = 0; i < count && i < sizeof(names) / sizeof(names[0]); i++)
+    {
+        struct json_object *request;
+
+        if (!fields[i].value[0])
+            continue;
+        request = wassup_request_new(wassup_account, "groupset");
+        if (!request)
+            continue;
+        json_object_object_add(request, "chat",
+                               json_object_new_string(wassup_groupset_chat));
+        json_object_object_add(request, "state",
+                               json_object_new_string(names[i]));
+        json_object_object_add(request, "text",
+                               json_object_new_string(fields[i].value));
+        wassup_request_send(wassup_account, request);
+        sent++;
+    }
+    if (!sent)
+    {
+        snprintf(error, error_size, "nothing to change");
+        return -1;
+    }
+    return 0;
+}
+
+static int
+cmd_poll(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
+    chat = wassup_command_chat(buffer);
+    if (!chat)
+    {
+        wassup_error("run this in a WhatsApp chat buffer");
+        return WEECHAT_RC_OK;
+    }
+    if (chat->kind && strcmp(chat->kind, "channel") == 0)
+    {
+        wassup_error("WhatsApp channels are read-only");
+        return WEECHAT_RC_OK;
+    }
+    snprintf(wassup_poll_chat, sizeof(wassup_poll_chat), "%s", chat->jid);
+    if (argc < 4)
+    {
+        struct wassup_form_field fields[3];
+
+        memset(fields, 0, sizeof(fields));
+        snprintf(fields[0].label, sizeof(fields[0].label), "Question");
+        if (argc >= 3)
+            snprintf(fields[0].value, sizeof(fields[0].value), "%s", argv[2]);
+        snprintf(fields[1].label, sizeof(fields[1].label),
+                 "Options (comma-separated)");
+        snprintf(fields[2].label, sizeof(fields[2].label),
+                 "Max selections (default 1)");
+        if (!wassup_form_open("poll", "Create a poll", fields, 3,
+                              &wassup_poll_form_submit, NULL, NULL))
+            wassup_error("could not open the poll form");
+        return WEECHAT_RC_OK;
+    }
+    request = wassup_request_new(wassup_account, "poll");
+    if (request)
+    {
+        struct json_object *options = json_object_new_array();
+        char raw[512];
+        char *save = NULL;
+        char *token;
+
+        json_object_object_add(request, "chat",
+                               json_object_new_string(chat->jid));
+        json_object_object_add(request, "text",
+                               json_object_new_string(argv[2]));
+        json_object_object_add(request, "max_selections",
+                               json_object_new_int(argc >= 5 ? atoi(argv[4])
+                                                             : 1));
+        snprintf(raw, sizeof(raw), "%s", argv[3]);
+        for (token = strtok_r(raw, ",", &save); token;
+             token = strtok_r(NULL, ",", &save))
+        {
+            wassup_trim_whitespace(token);
+            if (token[0] && options)
+                json_object_array_add(options,
+                                      json_object_new_string(token));
+        }
+        if (options)
+            json_object_object_add(request, "options", options);
+        wassup_request_send(wassup_account, request);
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_vote(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
+    chat = wassup_command_chat(buffer);
+    if (!chat)
+    {
+        wassup_error("run this in a WhatsApp chat buffer");
+        return WEECHAT_RC_OK;
+    }
+    if (argc >= 4)
+    {
+        struct json_object *options;
+        int i;
+
+        request = wassup_request_new(wassup_account, "vote");
+        if (!request)
+            return WEECHAT_RC_OK;
+        json_object_object_add(request, "chat",
+                               json_object_new_string(chat->jid));
+        json_object_object_add(request, "message_id",
+                               json_object_new_string(argv[2]));
+        options = json_object_new_array();
+        for (i = 3; i < argc; i++)
+        {
+            if (options)
+                json_object_array_add(options,
+                                      json_object_new_string(argv[i]));
+        }
+        if (options)
+            json_object_object_add(request, "options", options);
+        wassup_request_send(wassup_account, request);
+        return WEECHAT_RC_OK;
+    }
+    request = wassup_request_new(wassup_account, "polltargets");
+    if (request)
+    {
+        json_object_object_add(request, "chat",
+                               json_object_new_string(chat->jid));
+        json_object_object_add(request, "limit",
+                               json_object_new_int(20));
+        wassup_request_send(wassup_account, request);
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_star(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+    const char *action;
+    const char *targets;
+
+    (void)argv_eol;
+    if (weechat_strcasecmp(cmd, "star") == 0)
+    {
+        action = "star";
+        targets = "startargets";
+    }
+    else
+    {
+        action = "unstar";
+        targets = "startargets";
+    }
+    chat = wassup_command_chat(buffer);
+    if (!chat)
+    {
+        wassup_error("run this in a WhatsApp chat buffer");
+        return WEECHAT_RC_OK;
+    }
+    if (argc >= 3)
+    {
+        request = wassup_request_new(wassup_account, action);
+        if (request)
+        {
+            json_object_object_add(request, "chat",
+                                   json_object_new_string(chat->jid));
+            json_object_object_add(request, "message_id",
+                                   json_object_new_string(argv[2]));
+            wassup_request_send(wassup_account, request);
+        }
+        return WEECHAT_RC_OK;
+    }
+    snprintf(wassup_flag_chat, sizeof(wassup_flag_chat), "%s", chat->jid);
+    snprintf(wassup_flag_cmd, sizeof(wassup_flag_cmd), "%s", action);
+    request = wassup_request_new(wassup_account, targets);
+    if (request)
+    {
+        json_object_object_add(request, "chat",
+                               json_object_new_string(chat->jid));
+        json_object_object_add(request, "limit",
+                               json_object_new_int(20));
+        wassup_request_send(wassup_account, request);
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_keep(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+    const char *action;
+
+    (void)argv_eol;
+    action = weechat_strcasecmp(cmd, "keep") == 0 ? "keep" : "unkeep";
+    chat = wassup_command_chat(buffer);
+    if (!chat)
+    {
+        wassup_error("run this in a WhatsApp chat buffer");
+        return WEECHAT_RC_OK;
+    }
+    if (argc >= 3)
+    {
+        request = wassup_request_new(wassup_account, action);
+        if (request)
+        {
+            json_object_object_add(request, "chat",
+                                   json_object_new_string(chat->jid));
+            json_object_object_add(request, "message_id",
+                                   json_object_new_string(argv[2]));
+            wassup_request_send(wassup_account, request);
+        }
+        return WEECHAT_RC_OK;
+    }
+    snprintf(wassup_flag_chat, sizeof(wassup_flag_chat), "%s", chat->jid);
+    snprintf(wassup_flag_cmd, sizeof(wassup_flag_cmd), "%s", action);
+    request = wassup_request_new(wassup_account, "keeptargets");
+    if (request)
+    {
+        json_object_object_add(request, "chat",
+                               json_object_new_string(chat->jid));
+        json_object_object_add(request, "limit",
+                               json_object_new_int(20));
+        wassup_request_send(wassup_account, request);
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_flagged(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    chat = wassup_command_chat(buffer);
+    if (!chat)
+    {
+        wassup_error("run this in a WhatsApp chat buffer");
+        return WEECHAT_RC_OK;
+    }
+    request = wassup_request_new(
+        wassup_account,
+        weechat_strcasecmp(cmd, "starred") == 0 ? "starred" : "kept");
+    if (request)
+    {
+        json_object_object_add(request, "chat",
+                               json_object_new_string(chat->jid));
+        json_object_object_add(request, "limit",
+                               json_object_new_int(50));
+        wassup_request_send(wassup_account, request);
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_pinchat(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    chat = wassup_command_chat(buffer);
+    if (!chat)
+    {
+        wassup_error("run this in a WhatsApp chat buffer");
+        return WEECHAT_RC_OK;
+    }
+    request = wassup_request_new(
+        wassup_account,
+        weechat_strcasecmp(cmd, "pinchat") == 0 ? "pinchat" : "unpinchat");
+    if (request)
+    {
+        json_object_object_add(request, "chat",
+                               json_object_new_string(chat->jid));
+        wassup_request_send(wassup_account, request);
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_groupset(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    chat = wassup_command_chat(buffer);
+    if (!chat || !chat->kind || strcmp(chat->kind, "group") != 0)
+    {
+        wassup_error("run this in a group buffer");
+        return WEECHAT_RC_OK;
+    }
+    if (argc >= 4)
+    {
+        request = wassup_request_new(wassup_account, "groupset");
+        if (request)
+        {
+            json_object_object_add(request, "chat",
+                                   json_object_new_string(chat->jid));
+            json_object_object_add(request, "state",
+                                   json_object_new_string(argv[2]));
+            json_object_object_add(request, "text",
+                                   json_object_new_string(argv_eol[3]));
+            wassup_request_send(wassup_account, request);
+        }
+        return WEECHAT_RC_OK;
+    }
+    if (argc >= 3)
+    {
+        /* A field with no value clears it (description) or errors in the
+         * daemon for the others. */
+        request = wassup_request_new(wassup_account, "groupset");
+        if (request)
+        {
+            json_object_object_add(request, "chat",
+                                   json_object_new_string(chat->jid));
+            json_object_object_add(request, "state",
+                                   json_object_new_string(argv[2]));
+            json_object_object_add(request, "text",
+                                   json_object_new_string(""));
+            wassup_request_send(wassup_account, request);
+        }
+        return WEECHAT_RC_OK;
+    }
+    {
+        struct wassup_form_field fields[5];
+
+        snprintf(wassup_groupset_chat, sizeof(wassup_groupset_chat), "%s",
+                 chat->jid);
+        memset(fields, 0, sizeof(fields));
+        snprintf(fields[0].label, sizeof(fields[0].label), "Group name");
+        snprintf(fields[1].label, sizeof(fields[1].label), "Description");
+        snprintf(fields[2].label, sizeof(fields[2].label),
+                 "Locked (on/off, blank = unchanged)");
+        snprintf(fields[3].label, sizeof(fields[3].label),
+                 "Announce only (on/off, blank = unchanged)");
+        snprintf(fields[4].label, sizeof(fields[4].label),
+                 "Disappearing timer (off|24h|7d|90d, blank = unchanged)");
+        if (!wassup_form_open("groupset", "Group settings", fields, 5,
+                              &wassup_groupset_form_submit, NULL, NULL))
+            wassup_error("could not open the group settings form");
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_location(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+    char *end = NULL;
+    double lat, lng;
+
+    (void)cmd;
+    chat = wassup_command_chat(buffer);
+    if (!chat)
+    {
+        wassup_error("run this in a WhatsApp chat buffer");
+        return WEECHAT_RC_OK;
+    }
+    if (argc < 4)
+    {
+        wassup_error("usage: /cwassup location <lat> <lng> [name]");
+        return WEECHAT_RC_OK;
+    }
+    lat = strtod(argv[2], &end);
+    if (!end || *end != '\0')
+    {
+        wassup_error("invalid latitude '%s'", argv[2]);
+        return WEECHAT_RC_OK;
+    }
+    lng = strtod(argv[3], &end);
+    if (!end || *end != '\0')
+    {
+        wassup_error("invalid longitude '%s'", argv[3]);
+        return WEECHAT_RC_OK;
+    }
+    request = wassup_request_new(wassup_account, "location");
+    if (request)
+    {
+        json_object_object_add(request, "chat",
+                               json_object_new_string(chat->jid));
+        json_object_object_add(request, "lat", json_object_new_double(lat));
+        json_object_object_add(request, "lng", json_object_new_double(lng));
+        if (argc >= 5)
+            json_object_object_add(request, "text",
+                                   json_object_new_string(argv_eol[4]));
+        wassup_request_send(wassup_account, request);
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_contact(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    chat = wassup_command_chat(buffer);
+    if (!chat)
+    {
+        wassup_error("run this in a WhatsApp chat buffer");
+        return WEECHAT_RC_OK;
+    }
+    if (argc < 3)
+    {
+        wassup_error("usage: /cwassup contact <phone> [name]");
+        return WEECHAT_RC_OK;
+    }
+    request = wassup_request_new(wassup_account, "contact");
+    if (request)
+    {
+        json_object_object_add(request, "chat",
+                               json_object_new_string(chat->jid));
+        json_object_object_add(request, "phone",
+                               json_object_new_string(argv[2]));
+        json_object_object_add(request, "text",
+                               json_object_new_string(argc >= 4
+                                                          ? argv_eol[3]
+                                                          : argv[2]));
+        wassup_request_send(wassup_account, request);
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_sticker(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
+    chat = wassup_command_chat(buffer);
+    if (!chat)
+    {
+        wassup_error("run this in a WhatsApp chat buffer");
+        return WEECHAT_RC_OK;
+    }
+    if (argc < 3)
+    {
+        wassup_error("usage: /cwassup sticker <file.webp>");
+        return WEECHAT_RC_OK;
+    }
+    {
+        char expanded[PATH_MAX];
+        char absolute[PATH_MAX];
+        const char *file;
+        struct stat st;
+
+        wassup_expand_path(argv[2], expanded, sizeof(expanded));
+        file = realpath(expanded, absolute) ? absolute : expanded;
+        if (stat(file, &st) != 0 || !S_ISREG(st.st_mode))
+        {
+            wassup_error("not a file: %s", file);
+            return WEECHAT_RC_OK;
+        }
+        request = wassup_request_new(wassup_account, "sticker");
+        if (request)
+        {
+            json_object_object_add(request, "chat",
+                                   json_object_new_string(chat->jid));
+            json_object_object_add(request, "path",
+                                   json_object_new_string(file));
+            wassup_request_send(wassup_account, request);
+        }
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_uploadcancel(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)cmd;
+    (void)chat;
+    request = wassup_request_new(wassup_account, "upload_cancel");
+    if (request)
+    {
+        json_object_object_add(request, "upload_id",
+                               json_object_new_int64(wassup_upload_id));
+        wassup_request_send(wassup_account, request);
+    }
     return WEECHAT_RC_OK;
 }
 
@@ -4644,6 +5705,38 @@ wassup_config_init(void)
         "color_error", "color",
         "Color for errors",
         NULL, 0, 0, "red", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_presence_auto_subscribe = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "presence_auto_subscribe", "integer",
+        "Recent direct chats to auto-subscribe for presence on connect "
+        "(0 = none, focused chats are always subscribed)",
+        NULL, 0, 500, "15", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_media_max_age_days = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "media_max_age_days", "integer",
+        "Delete downloaded media older than this many days (0 = keep); "
+        "message rows are kept, the phone is not touched",
+        NULL, 0, 3650, "0", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_media_max_size_mib = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "media_max_size_mib", "integer",
+        "Total cap for downloaded media in MiB, oldest pruned first "
+        "(0 = unlimited)",
+        NULL, 0, 1000000, "0", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_notify_policy = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "notify_policy", "string",
+        "Notification policy for incoming messages: all, mentions "
+        "(only direct mentions notify) or off",
+        NULL, 0, 0, "all", NULL, 0,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 
     weechat_config_read(wassup_config.file);
@@ -4839,6 +5932,90 @@ wassup_chats_complete_cb(const void *pointer, void *data,
     return WEECHAT_RC_OK;
 }
 
+/* Group participants seen via /cwassup members, used to complete
+ * add/remove/promote/demote arguments. */
+struct wassup_participant_cache
+{
+    char *jid;
+    char *name;
+    struct wassup_participant_cache *next;
+};
+
+static struct wassup_participant_cache *wassup_participants;
+
+static void
+wassup_participants_clear(void)
+{
+    struct wassup_participant_cache *next;
+
+    while (wassup_participants)
+    {
+        next = wassup_participants->next;
+        free(wassup_participants->jid);
+        free(wassup_participants->name);
+        free(wassup_participants);
+        wassup_participants = next;
+    }
+}
+
+static void
+wassup_participants_add(const char *jid, const char *name)
+{
+    struct wassup_participant_cache *entry;
+
+    if (!jid || !jid[0])
+        return;
+    for (entry = wassup_participants; entry; entry = entry->next)
+    {
+        if (strcmp(entry->jid, jid) == 0)
+        {
+            if (name && name[0])
+            {
+                free(entry->name);
+                entry->name = strdup(name);
+            }
+            return;
+        }
+    }
+    entry = calloc(1, sizeof(*entry));
+    if (!entry)
+        return;
+    entry->jid = strdup(jid);
+    entry->name = strdup((name && name[0]) ? name : jid);
+    if (!entry->jid || !entry->name)
+    {
+        free(entry->jid);
+        free(entry->name);
+        free(entry);
+        return;
+    }
+    entry->next = wassup_participants;
+    wassup_participants = entry;
+}
+
+static int
+wassup_participants_complete_cb(const void *pointer, void *data,
+                                const char *completion_item,
+                                struct t_gui_buffer *buffer,
+                                struct t_gui_completion *completion)
+{
+    struct wassup_participant_cache *entry;
+
+    (void)pointer;
+    (void)data;
+    (void)completion_item;
+    (void)buffer;
+    for (entry = wassup_participants; entry; entry = entry->next)
+    {
+        if (entry->name && entry->name[0])
+            wassup_completion_add(completion, entry->name);
+        if (entry->jid && entry->jid[0] &&
+            (!entry->name || strcmp(entry->name, entry->jid) != 0))
+            wassup_completion_add(completion, entry->jid);
+    }
+    return WEECHAT_RC_OK;
+}
+
 static int
 wassup_emojis_complete_cb(const void *pointer, void *data,
                           const char *completion_item,
@@ -4997,6 +6174,9 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
                             &wassup_chats_complete_cb, NULL, NULL);
     weechat_hook_completion("wassup_emojis", "weemoji shortcodes",
                             &wassup_emojis_complete_cb, NULL, NULL);
+    weechat_hook_completion("wassup_participants",
+                            "Known group participant names and JIDs",
+                            &wassup_participants_complete_cb, NULL, NULL);
 
     weechat_hook_command(
         "cwassup-picker-nav",
@@ -5087,6 +6267,7 @@ weechat_plugin_end(struct t_weechat_plugin *plugin)
     wassup_unbind_nick_click();
     wassup_picker_shutdown();
     wassup_form_shutdown();
+    wassup_participants_clear();
     wassup_emoji_unload();
     weechat_key_unbind("mouse", "@chat(weewassup.*):button1");
     if (wassup_message_timer)

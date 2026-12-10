@@ -143,7 +143,7 @@ type eventMessageChanged struct {
 
 type eventUploadProgress struct {
 	Event   string `json:"event"`
-	ID      int64  `json:"id"`
+	ID      int64  `json:"upload_id"`
 	Chat    string `json:"chat,omitempty"`
 	State   string `json:"state"`
 	Percent int    `json:"percent"`

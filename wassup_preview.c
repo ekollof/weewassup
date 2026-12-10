@@ -337,6 +337,50 @@ wassup_preview_queue(struct t_gui_buffer *buffer, const char *path)
 }
 
 static int
+wassup_is_webp_path(const char *path)
+{
+    const char *dot;
+    char ext[16];
+    size_t n = 0;
+    const char *p;
+
+    if (!path)
+        return 0;
+    dot = strrchr(path, '.');
+    if (!dot || !dot[1])
+        return 0;
+    for (p = dot; *p && n + 1 < sizeof(ext); p++)
+        ext[n++] = (char)tolower((unsigned char)*p);
+    ext[n] = '\0';
+    return strcmp(ext, ".webp") == 0;
+}
+
+/* Animated WebP files carry an ANIM chunk; still stickers preview directly. */
+static int
+wassup_webp_is_animated(const char *path)
+{
+    unsigned char buf[4096];
+    FILE *fp;
+    size_t n, i;
+
+    if (!path)
+        return 0;
+    fp = fopen(path, "rb");
+    if (!fp)
+        return 0;
+    n = fread(buf, 1, sizeof(buf), fp);
+    fclose(fp);
+    if (n < 21)
+        return 0;
+    for (i = 0; i + 4 <= n; i++)
+    {
+        if (memcmp(buf + i, "ANIM", 4) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static int
 wassup_video_thumb_path(const char *video, char *out, size_t out_size)
 {
     struct stat st;
@@ -593,7 +637,8 @@ wassup_preview_local_file(struct t_gui_buffer *buffer, const char *path,
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
         return;
 
-    if (wassup_is_video_mime(mime) || wassup_is_video_path(path))
+    if (wassup_is_video_mime(mime) || wassup_is_video_path(path) ||
+        (wassup_is_webp_path(path) && wassup_webp_is_animated(path)))
     {
         if (!wassup_ffmpeg_available())
         {
