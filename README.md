@@ -125,7 +125,7 @@ weemoji shortcodes after `react`, and filenames after `upload`.
 | `/cwassup info` | Show chat type, flags, disappearing timer and group details |
 | `/cwassup export [txt\|json\|html]` | Write the current chat transcript to `$XDG_DATA_HOME/weewassup/exports` |
 | `/cwassup poll [question] [options] [max]` | Create a poll, or open a guided form |
-| `/cwassup vote [<poll-id>] <option>...` | Vote in a poll, or pick a poll and option |
+| `/cwassup vote [<poll-id>] <option>...` | Vote in a poll, or pick a poll/options (toggle, then Send vote, for multi-select polls) |
 | `/cwassup star [<id>]` / `unstar [<id>]` | Star a message, or pick one |
 | `/cwassup starred` | List starred messages in this chat |
 | `/cwassup keep [<id>]` / `unkeep [<id>]` | Keep a message in a disappearing chat |

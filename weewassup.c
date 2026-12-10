@@ -861,20 +861,42 @@ static int wassup_pin_action;
 static char wassup_pin_chat[256];
 static char wassup_poll_chat[256];
 static char wassup_vote_poll_id[256];
+static char wassup_vote_options[12][192];
+static size_t wassup_vote_option_count;
+static int wassup_vote_max;
+static char wassup_vote_selected[12][192];
+static size_t wassup_vote_selected_count;
 static char wassup_flag_chat[256];
 static char wassup_flag_cmd[16];
 static long long wassup_upload_id;
 
+static int
+wassup_vote_is_selected(const char *option)
+{
+    size_t i;
+
+    for (i = 0; i < wassup_vote_selected_count; i++)
+    {
+        if (strcmp(wassup_vote_selected[i], option) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 static void
-wassup_vote_option_cb(const struct wassup_picker_entry *entry, void *data)
+wassup_send_vote(void)
 {
     struct json_object *request;
     struct json_object *options;
+    size_t i;
 
-    (void)data;
-    if (!entry || !entry->value[0] || !wassup_poll_chat[0] ||
-        !wassup_vote_poll_id[0])
+    if (!wassup_poll_chat[0] || !wassup_vote_poll_id[0])
         return;
+    if (wassup_vote_selected_count == 0)
+    {
+        wassup_error("no poll options selected");
+        return;
+    }
     request = wassup_request_new(wassup_account, "vote");
     if (!request)
         return;
@@ -885,10 +907,106 @@ wassup_vote_option_cb(const struct wassup_picker_entry *entry, void *data)
     options = json_object_new_array();
     if (options)
     {
-        json_object_array_add(options, json_object_new_string(entry->value));
+        for (i = 0; i < wassup_vote_selected_count; i++)
+            json_object_array_add(options,
+                                  json_object_new_string(
+                                      wassup_vote_selected[i]));
         json_object_object_add(request, "options", options);
     }
     wassup_request_send(wassup_account, request);
+}
+
+static void wassup_vote_option_cb(const struct wassup_picker_entry *entry,
+                                  void *data);
+
+static void
+wassup_open_vote_options(void)
+{
+    struct wassup_picker_entry entries[13];
+    size_t i, count = 0;
+    int multi = wassup_vote_max > 1;
+
+    memset(entries, 0, sizeof(entries));
+    for (i = 0; i < wassup_vote_option_count; i++)
+    {
+        struct wassup_picker_entry *entry = &entries[count++];
+
+        if (multi)
+            snprintf(entry->label, sizeof(entry->label), "[%s] %.185s",
+                     wassup_vote_is_selected(wassup_vote_options[i]) ? "x"
+                                                                     : " ",
+                     wassup_vote_options[i]);
+        else
+            snprintf(entry->label, sizeof(entry->label), "%.191s",
+                     wassup_vote_options[i]);
+        snprintf(entry->value, sizeof(entry->value), "%.255s",
+                 wassup_vote_options[i]);
+        entry->selectable = 1;
+    }
+    if (multi)
+    {
+        struct wassup_picker_entry *done = &entries[count++];
+
+        snprintf(done->label, sizeof(done->label), "Send vote (%zu selected)",
+                 wassup_vote_selected_count);
+        snprintf(done->value, sizeof(done->value), "__done__");
+        done->selectable = 1;
+    }
+    wassup_picker_open("vote-option",
+                       multi ? "Vote (toggle options, then Send vote)" : "Vote",
+                       entries, count, &wassup_vote_option_cb, NULL, NULL);
+}
+
+static void
+wassup_vote_option_cb(const struct wassup_picker_entry *entry, void *data)
+{
+    (void)data;
+    if (!entry || !entry->value[0])
+        return;
+    if (wassup_vote_max <= 1)
+    {
+        snprintf(wassup_vote_selected[0],
+                 sizeof(wassup_vote_selected[0]), "%s", entry->value);
+        wassup_vote_selected_count = 1;
+        wassup_send_vote();
+        return;
+    }
+    if (strcmp(entry->value, "__done__") == 0)
+    {
+        wassup_send_vote();
+        wassup_vote_selected_count = 0;
+        return;
+    }
+    if (wassup_vote_is_selected(entry->value))
+    {
+        size_t i;
+
+        for (i = 0; i < wassup_vote_selected_count; i++)
+        {
+            if (strcmp(wassup_vote_selected[i], entry->value) == 0)
+            {
+                size_t j;
+
+                for (j = i + 1; j < wassup_vote_selected_count; j++)
+                    snprintf(wassup_vote_selected[j],
+                             sizeof(wassup_vote_selected[j]), "%s",
+                             wassup_vote_selected[j + 1]);
+                wassup_vote_selected_count--;
+                break;
+            }
+        }
+    }
+    else if (wassup_vote_selected_count < (size_t)wassup_vote_max)
+    {
+        snprintf(wassup_vote_selected[wassup_vote_selected_count],
+                 sizeof(wassup_vote_selected[0]), "%s", entry->value);
+        wassup_vote_selected_count++;
+    }
+    else
+    {
+        wassup_error("this poll allows at most %d options", wassup_vote_max);
+    }
+    wassup_open_vote_options();
 }
 
 /* entry->aux carries the poll options joined with commas (see the
@@ -896,41 +1014,38 @@ wassup_vote_option_cb(const struct wassup_picker_entry *entry, void *data)
 static void
 wassup_poll_select_cb(const struct wassup_picker_entry *entry, void *data)
 {
-    struct wassup_picker_entry options[12];
     char copy[256];
     char *save = NULL;
     char *token;
-    size_t count = 0;
 
     (void)data;
     if (!entry || !entry->value[0])
         return;
     snprintf(wassup_vote_poll_id, sizeof(wassup_vote_poll_id), "%s",
              entry->value);
+    wassup_vote_max = entry->value_int > 0 ? entry->value_int : 1;
+    wassup_vote_selected_count = 0;
+    wassup_vote_option_count = 0;
     snprintf(copy, sizeof(copy), "%s", entry->aux);
     for (token = strtok_r(copy, ",", &save);
-         token && count < sizeof(options) / sizeof(options[0]);
+         token &&
+         wassup_vote_option_count <
+             sizeof(wassup_vote_options) / sizeof(wassup_vote_options[0]);
          token = strtok_r(NULL, ",", &save))
     {
-        struct wassup_picker_entry *option = &options[count++];
-
         wassup_trim_whitespace(token);
         if (!token[0])
-        {
-            count--;
             continue;
-        }
-        snprintf(option->label, sizeof(option->label), "%s", token);
-        snprintf(option->value, sizeof(option->value), "%s", token);
-        option->selectable = 1;
+        snprintf(wassup_vote_options[wassup_vote_option_count],
+                 sizeof(wassup_vote_options[0]), "%s", token);
+        wassup_vote_option_count++;
     }
-    if (count == 0)
+    if (wassup_vote_option_count == 0)
     {
         wassup_error("this poll has no options we can vote on");
         return;
     }
-    wassup_picker_open("vote-option", "Vote", options, count,
-                       &wassup_vote_option_cb, NULL, NULL);
+    wassup_open_vote_options();
 }
 
 static void
@@ -1706,6 +1821,8 @@ wassup_handle_response(struct json_object *obj)
                     }
                     snprintf(entry->sublabel, sizeof(entry->sublabel),
                              "%.191s", entry->aux);
+                    entry->value_int =
+                        (int)wassup_jll(p, "max_selections", 1);
                     entry->selectable = 1;
                     wassup_sanitize_text(entry->label);
                     wassup_utf8_trim(entry->label);

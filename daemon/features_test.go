@@ -135,6 +135,20 @@ func TestPollTargetsAndVoteMock(t *testing.T) {
 	if err := a.VotePoll(context.Background(), chat, "p1", []string{"Sushi"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.VotePoll(context.Background(), chat, "p1",
+		[]string{"Pizza", "Sushi"}); err != nil {
+		t.Fatal(err)
+	}
+	foundMulti := false
+	msgs2, _ := s.Messages(chat, 10, 0)
+	for _, m := range msgs2 {
+		if strings.Contains(m.Text, "[poll vote: Pizza, Sushi]") {
+			foundMulti = true
+		}
+	}
+	if !foundMulti {
+		t.Fatalf("multi-option vote not stored: %+v", msgs2)
+	}
 	msgs, _ := s.Messages(chat, 10, 0)
 	found := false
 	for _, m := range msgs {
