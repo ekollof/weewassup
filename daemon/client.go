@@ -1589,10 +1589,40 @@ func marshalRaw(msg *waE2E.Message) []byte {
 		return nil
 	}
 	raw, err := proto.Marshal(msg)
+	if err == nil && len(raw) > maxRawMessageBytes {
+		// Media thumbnails can push the serialized message over the cap,
+		// which would drop the download keys entirely. The stored copy
+		// only needs the media fields required to download later, so
+		// retry once with thumbnails stripped.
+		clone := proto.Clone(msg).(*waE2E.Message)
+		stripThumbnails(unwrapContent(clone))
+		raw, err = proto.Marshal(clone)
+	}
 	if err != nil || len(raw) == 0 || len(raw) > maxRawMessageBytes {
 		return nil
 	}
 	return raw
+}
+
+func stripThumbnails(m *waE2E.Message) {
+	if m == nil {
+		return
+	}
+	if im := m.GetImageMessage(); im != nil {
+		im.JPEGThumbnail = nil
+	}
+	if vm := m.GetVideoMessage(); vm != nil {
+		vm.JPEGThumbnail = nil
+	}
+	if dm := m.GetDocumentMessage(); dm != nil {
+		dm.JPEGThumbnail = nil
+	}
+	if sm := m.GetStickerMessage(); sm != nil {
+		sm.PngThumbnail = nil
+	}
+	if pm := m.GetPtvMessage(); pm != nil {
+		pm.JPEGThumbnail = nil
+	}
 }
 
 func unsupportedFields(msg *waE2E.Message) string {

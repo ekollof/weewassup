@@ -25,9 +25,10 @@ import (
 
 const maxMediaBytes = 100 << 20
 
-// previewVideoMaxBytes caps automatic history-preview downloads: a video is
-// only fetched eagerly when a first frame is worth the transfer.
-const previewVideoMaxBytes = 32 << 20
+// previewDownloadMaxBytes caps automatic history downloads: a video or
+// document is only fetched eagerly when it is at most this large (larger
+// files stay available via the manual download picker).
+const previewDownloadMaxBytes = 32 << 20
 
 type mediaRef struct {
 	Kind     string
@@ -408,8 +409,8 @@ func (a *App) DownloadMessage(ctx context.Context, chat, id string) error {
 	return nil
 }
 
-// DownloadChatMedia asynchronously downloads missing previewable media
-// (images, and videos up to previewVideoMaxBytes) for one chat using the
+// DownloadChatMedia asynchronously downloads missing media (images, and
+// videos/documents up to previewDownloadMaxBytes) for one chat using the
 // keys in the stored raw protobufs, broadcasting a media event per file.
 // The reply returns immediately; failures are logged, not reported.
 func (a *App) DownloadChatMedia(ctx context.Context, chat string, limit int) error {
@@ -425,7 +426,7 @@ func (a *App) DownloadChatMedia(ctx context.Context, chat string, limit int) err
 	if a.cli == nil || !a.cli.IsLoggedIn() {
 		return errNotPaired
 	}
-	targets, err := a.store.MessagesNeedingDownload(chat, limit, "image", "video")
+	targets, err := a.store.MessagesNeedingDownload(chat, limit, "image", "video", "document")
 	if err != nil {
 		return fmt.Errorf("list media: %w", err)
 	}
@@ -441,7 +442,9 @@ func (a *App) DownloadChatMedia(ctx context.Context, chat string, limit int) err
 		if ref == nil || ref.Download == nil {
 			continue
 		}
-		if ref.Size > maxMediaBytes || (ref.Kind == "video" && ref.Size > previewVideoMaxBytes) {
+		if ref.Size > maxMediaBytes ||
+			((ref.Kind == "video" || ref.Kind == "document") &&
+				ref.Size > previewDownloadMaxBytes) {
 			log.Printf("preview media %s/%s skipped: %d bytes over cap", chat, m.ID, ref.Size)
 			continue
 		}

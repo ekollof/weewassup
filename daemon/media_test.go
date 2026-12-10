@@ -10,6 +10,38 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func TestMarshalRawStripsThumbnailsOverCap(t *testing.T) {
+	thumb := make([]byte, 300<<10)
+	for i := range thumb {
+		thumb[i] = byte(i)
+	}
+	msg := &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
+		URL:           proto.String("https://example.invalid/doc"),
+		Mimetype:      proto.String("application/pdf"),
+		FileName:      proto.String("report.pdf"),
+		MediaKey:      []byte("0123456789abcdef0123456789abcdef"),
+		JPEGThumbnail: thumb,
+	}}
+	raw := marshalRaw(msg)
+	if len(raw) == 0 {
+		t.Fatal("document over the raw cap marshaled to nothing (download keys lost)")
+	}
+	var back waE2E.Message
+	if err := proto.Unmarshal(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	dm := back.GetDocumentMessage()
+	if dm == nil || len(dm.GetMediaKey()) == 0 || dm.GetFileName() != "report.pdf" {
+		t.Fatalf("stored raw lost download fields: %+v", dm)
+	}
+	if len(dm.GetJPEGThumbnail()) != 0 {
+		t.Fatal("thumbnail not stripped from stored raw")
+	}
+	if len(msg.GetDocumentMessage().GetJPEGThumbnail()) == 0 {
+		t.Fatal("original message thumbnail was mutated")
+	}
+}
+
 func TestSafeComponent(t *testing.T) {
 	cases := map[string]string{
 		"15551230001@s.whatsapp.net": "15551230001_s.whatsapp.net",
@@ -68,7 +100,7 @@ func TestMessagesNeedingDownloadKindFilter(t *testing.T) {
 	}
 	t.Cleanup(func() { s.Close() })
 
-	for i, kind := range []string{"image", "video", "audio"} {
+	for i, kind := range []string{"image", "video", "audio", "document"} {
 		if _, err := s.InsertMessage(Message{
 			Chat: "c@s.whatsapp.net", ID: string(rune('a' + i)),
 			TS: int64(i + 1), Text: "[" + kind + "]",
@@ -82,16 +114,16 @@ func TestMessagesNeedingDownloadKindFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 3 {
-		t.Fatalf("unfiltered targets = %d, want 3", len(all))
+	if len(all) != 4 {
+		t.Fatalf("unfiltered targets = %d, want 4", len(all))
 	}
 
-	previewable, err := s.MessagesNeedingDownload("c@s.whatsapp.net", 10, "image", "video")
+	previewable, err := s.MessagesNeedingDownload("c@s.whatsapp.net", 10, "image", "video", "document")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(previewable) != 2 {
-		t.Fatalf("previewable targets = %d, want 2", len(previewable))
+	if len(previewable) != 3 {
+		t.Fatalf("previewable targets = %d, want 3", len(previewable))
 	}
 	for _, m := range previewable {
 		if m.MediaKind == "audio" {

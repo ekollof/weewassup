@@ -1424,7 +1424,8 @@ wassup_chat_history_tick(const void *pointer, void *data, int remaining_calls)
             const char *kind = wassup_jstr(m, "media_kind");
             const char *path = wassup_jstr(m, "media_path");
 
-            if (kind && (!strcmp(kind, "image") || !strcmp(kind, "video"))
+            if (kind && (!strcmp(kind, "image") || !strcmp(kind, "video") ||
+                         !strcmp(kind, "document"))
                 && !(path && path[0]))
                 missing_media++;
         }
