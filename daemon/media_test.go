@@ -98,6 +98,27 @@ func TestMessagesNeedingDownloadKindFilter(t *testing.T) {
 			t.Fatalf("audio leaked into previewable targets")
 		}
 	}
+
+	// The downloadmedia path is chat-kind agnostic: groups and newsletters
+	// resolve targets exactly like DMs.
+	for chat, kind := range map[string]string{
+		"12345-6789@g.us":      "image",
+		"120207000@newsletter": "video",
+	} {
+		if _, err := s.InsertMessage(Message{
+			Chat: chat, ID: "m1", TS: 9, Text: "[" + kind + "]",
+			MediaKind: kind, MediaSize: 10, Raw: []byte("raw"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.MessagesNeedingDownload(chat, 10, "image", "video")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].MediaKind != kind {
+			t.Fatalf("targets for %s = %+v, want one %s", chat, got, kind)
+		}
+	}
 }
 
 func TestDownloadChatMediaGuards(t *testing.T) {
