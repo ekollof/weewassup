@@ -296,8 +296,14 @@ func (a *App) ingestNewsletter(jid types.JID, name string, items []*types.Newsle
 	}
 	inserted := 0
 	var lastTS int64
+	var skippedNil, skippedID, skippedText int
 	for _, item := range items {
-		if item == nil || item.Message == nil || item.MessageID == "" {
+		if item == nil || item.Message == nil {
+			skippedNil++
+			continue
+		}
+		if item.MessageID == "" {
+			skippedID++
 			continue
 		}
 		msg := item.Message
@@ -307,6 +313,7 @@ func (a *App) ingestNewsletter(jid types.JID, name string, items []*types.Newsle
 			text = viewOnceText(text)
 		}
 		if text == "" {
+			skippedText++
 			continue
 		}
 		ts := item.Timestamp
@@ -352,6 +359,8 @@ func (a *App) ingestNewsletter(jid types.JID, name string, items []*types.Newsle
 		}
 		a.hub.broadcast(eventMessage{Event: "message", Message: m})
 	}
+	log.Printf("newsletter %s: %d items, %d inserted, %d no-message, %d no-id, %d no-text (live=%v)",
+		chat, len(items), inserted, skippedNil, skippedID, skippedText, live)
 	if inserted == 0 {
 		return
 	}
