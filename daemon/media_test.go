@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -55,5 +58,56 @@ func TestMediaRefFromMessage(t *testing.T) {
 	}
 	if mediaRefFromMessage(&waE2E.Message{Conversation: proto.String("x")}) != nil {
 		t.Fatal("text message reported as media")
+	}
+}
+
+func TestMessagesNeedingDownloadKindFilter(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	for i, kind := range []string{"image", "video", "audio"} {
+		if _, err := s.InsertMessage(Message{
+			Chat: "c@s.whatsapp.net", ID: string(rune('a' + i)),
+			TS: int64(i + 1), Text: "[" + kind + "]",
+			MediaKind: kind, MediaSize: 10, Raw: []byte("raw"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	all, err := s.MessagesNeedingDownload("c@s.whatsapp.net", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("unfiltered targets = %d, want 3", len(all))
+	}
+
+	previewable, err := s.MessagesNeedingDownload("c@s.whatsapp.net", 10, "image", "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(previewable) != 2 {
+		t.Fatalf("previewable targets = %d, want 2", len(previewable))
+	}
+	for _, m := range previewable {
+		if m.MediaKind == "audio" {
+			t.Fatalf("audio leaked into previewable targets")
+		}
+	}
+}
+
+func TestDownloadChatMediaGuards(t *testing.T) {
+	if err := (&App{}).DownloadChatMedia(context.Background(), "x@s.whatsapp.net", 5); err == nil ||
+		!strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("disabled guard = %v", err)
+	}
+	a := &App{mediaEnabled: true, mock: true}
+	if err := a.DownloadChatMedia(context.Background(), "x@s.whatsapp.net", 5); err == nil ||
+		!strings.Contains(err.Error(), "mock") {
+		t.Fatalf("mock guard = %v", err)
 	}
 }

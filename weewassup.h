@@ -26,6 +26,7 @@ struct t_wassup_config
     struct t_config_option *look_debug;
     struct t_config_option *look_read_on_focus;
     struct t_config_option *look_icat_enabled;
+    struct t_config_option *look_icat_history_media;
     struct t_config_option *look_create_buffers;
     struct t_config_option *look_hide_after_days;
     struct t_config_option *look_color_nick;

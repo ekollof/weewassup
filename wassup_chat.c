@@ -1409,6 +1409,27 @@ wassup_chat_history_tick(const void *pointer, void *data, int remaining_calls)
         }
     }
     count = chat->history_printed;
+
+    /* Ask the daemon to fetch previewable media this history window is
+     * still missing; previews arrive as media events after the marker. */
+    int missing_media = 0;
+    if (weechat_config_boolean(wassup_config.look_icat_enabled)
+        && weechat_config_boolean(wassup_config.look_icat_history_media))
+    {
+        size_t i;
+
+        for (i = 0; i < size; i++)
+        {
+            struct json_object *m = json_object_array_get_idx(messages, i);
+            const char *kind = wassup_jstr(m, "media_kind");
+            const char *path = wassup_jstr(m, "media_path");
+
+            if (kind && (!strcmp(kind, "image") || !strcmp(kind, "video"))
+                && !(path && path[0]))
+                missing_media++;
+        }
+    }
+
     wassup_chat_stop_history(chat);
     if (chat->buffer)
         weechat_printf_date_tags(chat->buffer, 0,
@@ -1416,6 +1437,22 @@ wassup_chat_history_tick(const void *pointer, void *data, int remaining_calls)
                                  "%s-- %d message%s from local history --",
                                  weechat_color("darkgray"), count,
                                  count == 1 ? "" : "s");
+    if (missing_media > 0 && chat->jid && chat->jid[0])
+    {
+        struct json_object *request =
+            wassup_request_new(chat->account, "downloadmedia");
+
+        if (request)
+        {
+            json_object_object_add(request, "chat",
+                                   json_object_new_string(chat->jid));
+            json_object_object_add(request, "limit",
+                                   json_object_new_int(missing_media > 20
+                                                           ? 20
+                                                           : missing_media));
+            wassup_request_send(chat->account, request);
+        }
+    }
     if (chat->buffer && weechat_current_buffer() == chat->buffer)
         wassup_chat_send_read(chat);
     return WEECHAT_RC_OK;

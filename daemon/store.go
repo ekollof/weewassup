@@ -658,19 +658,31 @@ FROM messages WHERE chat = ? AND id = ?
 }
 
 // MessagesNeedingDownload returns media rows whose file is missing and whose
-// raw protobuf can still provide download keys.
-func (s *Store) MessagesNeedingDownload(chat string, limit int) ([]Message, error) {
+// raw protobuf can still provide download keys. When kinds is non-empty,
+// only those media kinds are returned.
+func (s *Store) MessagesNeedingDownload(chat string, limit int, kinds ...string) ([]Message, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.db.Query(`
+	q := `
 SELECT chat, id, sender, sender_name, ts, text, from_me, is_group,
        media_kind, media_path, media_mime, media_name, media_size, raw_message
 FROM messages
 WHERE chat = ? AND media_kind <> '' AND media_path = ''
   AND length(raw_message) > 0
-  AND (expires_at = 0 OR expires_at > CAST(strftime('%s','now') AS INTEGER))
-ORDER BY ts DESC LIMIT ?`, chat, limit)
+  AND (expires_at = 0 OR expires_at > CAST(strftime('%s','now') AS INTEGER))`
+	args := []any{chat}
+	if len(kinds) > 0 {
+		placeholders := make([]string, len(kinds))
+		for i, kind := range kinds {
+			placeholders[i] = "?"
+			args = append(args, kind)
+		}
+		q += "\n  AND media_kind IN (" + strings.Join(placeholders, ", ") + ")"
+	}
+	q += "\nORDER BY ts DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}

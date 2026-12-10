@@ -25,6 +25,10 @@ import (
 
 const maxMediaBytes = 100 << 20
 
+// previewVideoMaxBytes caps automatic history-preview downloads: a video is
+// only fetched eagerly when a first frame is worth the transfer.
+const previewVideoMaxBytes = 32 << 20
+
 type mediaRef struct {
 	Kind     string
 	MIME     string
@@ -401,6 +405,62 @@ func (a *App) DownloadMessage(ctx context.Context, chat, id string) error {
 		return fmt.Errorf("download failed; the media may have expired")
 	}
 	a.hub.broadcast(event)
+	return nil
+}
+
+// DownloadChatMedia asynchronously downloads missing previewable media
+// (images, and videos up to previewVideoMaxBytes) for one chat using the
+// keys in the stored raw protobufs, broadcasting a media event per file.
+// The reply returns immediately; failures are logged, not reported.
+func (a *App) DownloadChatMedia(ctx context.Context, chat string, limit int) error {
+	if chat == "" {
+		return fmt.Errorf("no chat")
+	}
+	if !a.mediaEnabled {
+		return fmt.Errorf("media downloads are disabled")
+	}
+	if a.mock {
+		return fmt.Errorf("media downloads are not available in mock mode")
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return errNotPaired
+	}
+	targets, err := a.store.MessagesNeedingDownload(chat, limit, "image", "video")
+	if err != nil {
+		return fmt.Errorf("list media: %w", err)
+	}
+	for _, m := range targets {
+		if len(m.Raw) == 0 {
+			continue
+		}
+		var raw waE2E.Message
+		if err := proto.Unmarshal(m.Raw, &raw); err != nil {
+			continue
+		}
+		ref := mediaRefFromMessage(&raw)
+		if ref == nil || ref.Download == nil {
+			continue
+		}
+		if ref.Size > maxMediaBytes || (ref.Kind == "video" && ref.Size > previewVideoMaxBytes) {
+			log.Printf("preview media %s/%s skipped: %d bytes over cap", chat, m.ID, ref.Size)
+			continue
+		}
+		select {
+		case a.dlSem <- struct{}{}:
+		case <-a.closed:
+			return nil
+		case <-ctx.Done():
+			return nil
+		}
+		go func(chat, id string, ref *mediaRef) {
+			defer func() { <-a.dlSem }()
+			dctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer cancel()
+			if ev := a.downloadMedia(dctx, chat, id, ref); ev != nil {
+				a.hub.broadcast(ev)
+			}
+		}(chat, m.ID, ref)
+	}
 	return nil
 }
 

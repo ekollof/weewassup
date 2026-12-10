@@ -93,8 +93,12 @@ Incoming media is downloaded by the daemon into
 `state_dir/media/<safe-jid>/<safe-id>.<ext>` (0600, cap 100 MiB) and announced
 with a `media` event. Uploads take a local absolute path and are sent with
 `whatsmeow.Upload`. Ordinary history-sync media keeps metadata but is not
-downloaded. During explicit `/cwassup resync`, media from that chat's returned
-messages is downloaded while its keys are in memory; keys are never persisted.
+downloaded eagerly: after a buffer's history loads, the plugin may request
+`downloadmedia` (bounded to the newest missing images/videos, videos
+≤32 MiB) which downloads from the stored raw protobufs and previews at the
+buffer end; failures stay silent. During explicit `/cwassup resync`, media
+from that chat's returned messages is downloaded while its keys are in
+memory; keys are never persisted outside `raw_message`.
 
 `wassup_preview.c` is adapted from `weeslack-c/slack_event.c`:
 

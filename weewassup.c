@@ -1112,8 +1112,11 @@ wassup_handle_response(struct json_object *obj)
                                weechat_prefix("error"),
                                (error && error[0]) ? error : "unknown error");
         }
-        wassup_error("%s failed: %s", cmd ? cmd : "request",
-                     (error && error[0]) ? error : "unknown error");
+        /* History preview downloads are best-effort background work
+         * (mock mode, expired keys, offline): never report failures. */
+        if (!(cmd && strcmp(cmd, "downloadmedia") == 0))
+            wassup_error("%s failed: %s", cmd ? cmd : "request",
+                         (error && error[0]) ? error : "unknown error");
         if (cmd && strcmp(cmd, "history") == 0)
         {
             struct t_wassup_chat *chat =
@@ -5736,6 +5739,15 @@ wassup_config_init(void)
         "icat_enabled", "boolean",
         "Preview images and video first frames via /icat (weechat-icat); "
         "click a preview or [file] line to open it with xdg-open",
+        NULL, 0, 0, "on", NULL, 0,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    wassup_config.look_icat_history_media = weechat_config_new_option(
+        wassup_config.file, wassup_config.section_look,
+        "icat_history_media", "boolean",
+        "Download not-yet-downloaded image/video media from loaded "
+        "history (newest 20, videos up to 32 MiB) so previews can render; "
+        "previews then appear at the buffer end as downloads land",
         NULL, 0, 0, "on", NULL, 0,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 

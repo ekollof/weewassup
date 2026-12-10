@@ -300,6 +300,7 @@ buffers refuse typing, sending, uploads and reactions; use the phone to post.
 | `look.history_count` | 100 | Messages loaded on first focus |
 | `look.read_on_focus` | on | Send read receipts when focusing a chat |
 | `look.icat_enabled` | on | `/icat` previews + click-to-open |
+| `look.icat_history_media` | on | Download missing history media for previews (newest 20, videos ≤32 MiB) |
 | `look.create_buffers` | on | Create buffers for all known chats on login |
 | `look.hide_after_days` | 30 | Hide known-chat buffers idle longer than this (0 = never) |
 | `look.debug` | off | Log raw JSON in the server buffer |
@@ -424,10 +425,15 @@ Click a preview row or the `[file]` line to open the real file with
 clickable tag is the same `weeslack_file_<hex>` tag emitted by the patched
 `icat.py` used by `weeslack-c`.
 
-Media from ordinary history sync is not downloaded. `/cwassup resync` can
-download media from the selected chat's returned messages while the media keys
-are available; the keys are not stored in SQLite. WhatsApp does not expose
-arbitrary old history, so resync only covers messages it returns.
+Media from ordinary history sync is not downloaded eagerly. When a buffer's
+history finishes loading, the plugin asks the daemon to fetch the newest
+missing images and videos (≤32 MiB) from the stored raw messages while
+`look.icat_history_media` is on, so their previews appear at the buffer end
+as downloads land; already-downloaded media previews in place on later
+loads. `/cwassup resync` can also download media from the selected chat's
+returned messages while the media keys are available; the keys are not
+stored in SQLite. WhatsApp does not expose arbitrary old history, so resync
+only covers messages it returns.
 
 Upload:
 

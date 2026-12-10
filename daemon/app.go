@@ -361,6 +361,9 @@ func (a *App) handle(c *wsClient, req request) {
 	case "download":
 		resp.Chat = req.Chat
 		err = a.DownloadMessage(ctx, req.Chat, req.MessageID)
+	case "downloadmedia":
+		resp.Chat = req.Chat
+		err = a.DownloadChatMedia(ctx, req.Chat, req.Limit)
 	case "edit":
 		resp.Chat = req.Chat
 		err = a.EditMessage(ctx, req.Chat, req.MessageID, req.Text)
