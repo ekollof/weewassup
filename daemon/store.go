@@ -24,6 +24,8 @@ type Message struct {
 	MentionsMe bool   `json:"mentions_me,omitempty"`
 	Status     int    `json:"status,omitempty"`
 	Reactions  string `json:"reactions,omitempty"`
+	Starred    bool   `json:"starred,omitempty"`
+	Kept       bool   `json:"kept,omitempty"`
 
 	MediaKind string `json:"media_kind,omitempty"`
 	MediaPath string `json:"media_path,omitempty"`
@@ -49,9 +51,11 @@ type Chat struct {
 	NeedsSync bool   `json:"needs_sync,omitempty"`
 
 	// ExpiresIn is the disappearing-message timer in seconds; 0 means off.
-	ExpiresIn int64 `json:"-"`
-	Muted     bool  `json:"muted,omitempty"`
-	Archived  bool  `json:"archived,omitempty"`
+	ExpiresIn   int64  `json:"-"`
+	Muted       bool   `json:"muted,omitempty"`
+	Archived    bool   `json:"archived,omitempty"`
+	Pinned      bool   `json:"pinned,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // Store keeps local message history. WhatsApp does not provide an API to
@@ -127,6 +131,8 @@ CREATE TABLE IF NOT EXISTS reactions (
 		{"media_size", "INTEGER NOT NULL DEFAULT 0"},
 		{"mentions_me", "INTEGER NOT NULL DEFAULT 0"},
 		{"status", "INTEGER NOT NULL DEFAULT 0"},
+		{"starred", "INTEGER NOT NULL DEFAULT 0"},
+		{"kept", "INTEGER NOT NULL DEFAULT 0"},
 		{"expires_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"raw_message", "BLOB"},
 	} {
@@ -141,6 +147,12 @@ CREATE TABLE IF NOT EXISTS reactions (
 		return err
 	}
 	if err := s.ensureColumn("chats", "archived", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("chats", "pinned", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("chats", "description", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	return nil
@@ -188,11 +200,12 @@ func (s *Store) insertMessageTx(ex execer, m Message) (bool, error) {
 INSERT OR IGNORE INTO messages
     (chat, id, sender, sender_name, ts, text, from_me, is_group,
      media_kind, media_path, media_mime, media_name, media_size,
-     mentions_me, status, expires_at, raw_message)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     mentions_me, status, starred, kept, expires_at, raw_message)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.Chat, m.ID, m.Sender, m.SenderName, m.TS, m.Text, boolInt(m.FromMe), boolInt(m.IsGroup),
 		m.MediaKind, m.MediaPath, m.MediaMIME, m.MediaName, m.MediaSize,
-		boolInt(m.MentionsMe), m.Status, m.ExpiresAt, m.Raw)
+		boolInt(m.MentionsMe), m.Status, boolInt(m.Starred), boolInt(m.Kept),
+		m.ExpiresAt, m.Raw)
 	if err != nil {
 		return false, err
 	}
@@ -217,10 +230,13 @@ SET text = ?,
     mentions_me = MAX(mentions_me, ?),
     expires_at = MAX(expires_at, ?),
     status = MAX(status, ?),
+    starred = MAX(starred, ?),
+    kept = MAX(kept, ?),
     raw_message = CASE WHEN length(?) > 0 THEN ? ELSE raw_message END
 WHERE chat = ? AND id = ? AND text = ?`,
 			m.Text, m.MediaKind, m.MediaMIME, m.MediaName, m.MediaSize, m.MediaSize,
-			boolInt(m.MentionsMe), m.ExpiresAt, m.Status, m.Raw, m.Raw, m.Chat,
+			boolInt(m.MentionsMe), m.ExpiresAt, m.Status, boolInt(m.Starred),
+			boolInt(m.Kept), m.Raw, m.Raw, m.Chat,
 			m.ID, unsupportedMessageText)
 		return false, err
 	}
@@ -330,13 +346,13 @@ func (s *Store) ListChats(limit int) ([]Chat, error) {
 		limit = 500
 	}
 	rows, err := s.db.Query(`
-SELECT jid, name, kind, unread, last_ts, `+chatMutedSQL+`, archived,
+SELECT jid, name, kind, unread, last_ts, `+chatMutedSQL+`, archived, pinned, description,
        kind = 'group' AND EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender = chats.jid)
    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender <> chats.jid)
 FROM chats
-ORDER BY last_ts DESC LIMIT ?`, limit)
+ORDER BY pinned DESC, last_ts DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -344,14 +360,15 @@ ORDER BY last_ts DESC LIMIT ?`, limit)
 	var out []Chat
 	for rows.Next() {
 		var c Chat
-		var needs, muted, archived int
+		var needs, muted, archived, pinned int
 		if err := rows.Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS,
-			&muted, &archived, &needs); err != nil {
+			&muted, &archived, &pinned, &c.Description, &needs); err != nil {
 			return nil, err
 		}
 		c.NeedsSync = needs != 0
 		c.Muted = muted != 0
 		c.Archived = archived != 0
+		c.Pinned = pinned != 0
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -361,13 +378,13 @@ func (s *Store) Chat(jid string) (Chat, error) {
 	var c Chat
 	var needs int
 	err := s.db.QueryRow(`
-SELECT jid, name, kind, unread, last_ts, expires_in, `+chatMutedSQL+`, archived,
+SELECT jid, name, kind, unread, last_ts, expires_in, `+chatMutedSQL+`, archived, pinned, description,
        kind = 'group' AND EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender = chats.jid)
    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat = chats.jid
                  AND m.from_me = 0 AND m.sender <> chats.jid)
 FROM chats WHERE jid = ?`, jid).
-		Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS, &c.ExpiresIn, &c.Muted, &c.Archived, &needs)
+		Scan(&c.JID, &c.Name, &c.Kind, &c.Unread, &c.LastTS, &c.ExpiresIn, &c.Muted, &c.Archived, &c.Pinned, &c.Description, &needs)
 	c.NeedsSync = needs != 0
 	if err == sql.ErrNoRows {
 		return c, nil
@@ -577,7 +594,7 @@ func (s *Store) SearchMessages(query, chat string, limit int) ([]Message, error)
 	query = strings.ReplaceAll(query, `_`, `\_`)
 	sql := `
 SELECT m.chat, COALESCE(c.name, ''), m.id, m.sender, m.sender_name,
-       m.ts, m.text, m.from_me, m.is_group
+       m.ts, m.text, m.from_me, m.is_group, m.starred, m.kept
 FROM messages m LEFT JOIN chats c ON c.jid = m.chat
 WHERE m.text LIKE ? ESCAPE '\'
   AND (m.expires_at = 0 OR
@@ -597,13 +614,15 @@ WHERE m.text LIKE ? ESCAPE '\'
 	var out []Message
 	for rows.Next() {
 		var m Message
-		var fromMe, isGroup int
+		var fromMe, isGroup, starred, kept int
 		if err := rows.Scan(&m.Chat, &m.ChatName, &m.ID, &m.Sender,
-			&m.SenderName, &m.TS, &m.Text, &fromMe, &isGroup); err != nil {
+			&m.SenderName, &m.TS, &m.Text, &fromMe, &isGroup, &starred, &kept); err != nil {
 			return nil, err
 		}
 		m.FromMe = fromMe != 0
 		m.IsGroup = isGroup != 0
+		m.Starred = starred != 0
+		m.Kept = kept != 0
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -628,11 +647,12 @@ func (s *Store) MessageForForward(chat, id string) (Message, error) {
 	var fromMe int
 	err := s.db.QueryRow(`
 SELECT id, sender, from_me, text, media_kind, media_path, media_mime,
-       media_name, media_size, raw_message
+       media_name, media_size, starred, kept, raw_message
 FROM messages WHERE chat = ? AND id = ?
   AND (expires_at = 0 OR expires_at > CAST(strftime('%s','now') AS INTEGER))`,
 		chat, id).Scan(&m.ID, &m.Sender, &fromMe, &m.Text, &m.MediaKind,
-		&m.MediaPath, &m.MediaMIME, &m.MediaName, &m.MediaSize, &m.Raw)
+		&m.MediaPath, &m.MediaMIME, &m.MediaName, &m.MediaSize, &m.Starred,
+		&m.Kept, &m.Raw)
 	m.FromMe = fromMe != 0
 	return m, err
 }
@@ -674,7 +694,7 @@ ORDER BY ts DESC LIMIT ?`, chat, limit)
 // AllMessages returns every stored message for a chat, oldest first.
 func (s *Store) AllMessages(chat string) ([]Message, error) {
 	rows, err := s.db.Query(`
-SELECT chat, id, sender, sender_name, ts, text, from_me, is_group,
+SELECT chat, id, sender, sender_name, ts, text, from_me, is_group, starred, kept,
        media_kind, media_path, media_mime, media_name, media_size, `+
 		reactionSummarySQL+`
 FROM messages m WHERE chat = ?
@@ -688,14 +708,16 @@ ORDER BY ts ASC, rowid ASC`, chat)
 	var out []Message
 	for rows.Next() {
 		var m Message
-		var fromMe, isGroup int
+		var fromMe, isGroup, starred, kept int
 		if err := rows.Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS,
-			&m.Text, &fromMe, &isGroup, &m.MediaKind, &m.MediaPath,
+			&m.Text, &fromMe, &isGroup, &starred, &kept, &m.MediaKind, &m.MediaPath,
 			&m.MediaMIME, &m.MediaName, &m.MediaSize, &m.Reactions); err != nil {
 			return nil, err
 		}
 		m.FromMe = fromMe != 0
 		m.IsGroup = isGroup != 0
+		m.Starred = starred != 0
+		m.Kept = kept != 0
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -730,7 +752,7 @@ func (s *Store) messages(chat string, limit int, before int64, copiesOnly, downl
 	                       AND (sender_name = chat OR
 	                            sender_name = substr(chat, 1, instr(chat, '@') - 1))
 	                  THEN '' ELSE sender_name END,
-	             ts, text, from_me, is_group, mentions_me, status, expires_at,
+	             ts, text, from_me, is_group, mentions_me, status, starred, kept, expires_at,
 	             media_kind, media_path, media_mime, media_name, media_size, ` + reactionSummarySQL + `
 	      FROM messages m WHERE chat = ?
 	        AND (m.expires_at = 0 OR
@@ -756,9 +778,9 @@ func (s *Store) messages(chat string, limit int, before int64, copiesOnly, downl
 	var out []Message
 	for rows.Next() {
 		var m Message
-		var fromMe, isGroup, mentionsMe int
+		var fromMe, isGroup, mentionsMe, starred, kept int
 		if err := rows.Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS,
-			&m.Text, &fromMe, &isGroup, &mentionsMe, &m.Status, &m.ExpiresAt,
+			&m.Text, &fromMe, &isGroup, &mentionsMe, &m.Status, &starred, &kept, &m.ExpiresAt,
 			&m.MediaKind, &m.MediaPath, &m.MediaMIME, &m.MediaName,
 			&m.MediaSize, &m.Reactions); err != nil {
 			return nil, err
@@ -766,6 +788,8 @@ func (s *Store) messages(chat string, limit int, before int64, copiesOnly, downl
 		m.FromMe = fromMe != 0
 		m.IsGroup = isGroup != 0
 		m.MentionsMe = mentionsMe != 0
+		m.Starred = starred != 0
+		m.Kept = kept != 0
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -961,6 +985,177 @@ UPDATE messages SET media_path = ?, media_mime = ?, media_size = ?,
 WHERE chat = ? AND id = ?`,
 		path, mime, size, kind, name, chat, id)
 	return err
+}
+
+// SetChatPinned stores whether a chat is pinned to the top of chat lists.
+func (s *Store) SetChatPinned(jid string, pinned bool) error {
+	if jid == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE chats SET pinned = ? WHERE jid = ?`,
+		boolInt(pinned), jid)
+	return err
+}
+
+// SetChatDescription stores a group's description/topic.
+func (s *Store) SetChatDescription(jid, description string) error {
+	if jid == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE chats SET description = ? WHERE jid = ?`,
+		description, jid)
+	return err
+}
+
+// SetMessageFlag sets the starred or kept flag on one message. It returns
+// true when the stored value changed.
+func (s *Store) SetMessageFlag(chat, id, flag string, on bool) (bool, error) {
+	if chat == "" || id == "" {
+		return false, nil
+	}
+	col := "starred"
+	if flag == "kept" {
+		col = "kept"
+	} else if flag != "starred" {
+		return false, fmt.Errorf("unknown message flag %q", flag)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`UPDATE messages SET `+col+` = ?
+WHERE chat = ? AND id = ? AND `+col+` <> ?`,
+		boolInt(on), chat, id, boolInt(on))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// FlaggedMessages returns starred (or kept) messages, newest first within
+// the optional chat restriction. An empty chat means all chats.
+func (s *Store) FlaggedMessages(chat, flag string, limit int) ([]Message, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	col := "starred"
+	if flag == "kept" {
+		col = "kept"
+	} else if flag != "starred" {
+		return nil, fmt.Errorf("unknown message flag %q", flag)
+	}
+	q := `SELECT chat, id, sender, sender_name, ts, text, from_me, is_group
+	      FROM messages
+	      WHERE ` + col + ` = 1
+	        AND (expires_at = 0 OR
+	             expires_at > CAST(strftime('%s','now') AS INTEGER))`
+	args := []any{}
+	if chat != "" {
+		q += ` AND chat = ?`
+		args = append(args, chat)
+	}
+	q += ` ORDER BY ts DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		var fromMe, isGroup int
+		if err := rows.Scan(&m.Chat, &m.ID, &m.Sender, &m.SenderName, &m.TS,
+			&m.Text, &fromMe, &isGroup); err != nil {
+			return nil, err
+		}
+		m.FromMe = fromMe != 0
+		m.IsGroup = isGroup != 0
+		if flag == "kept" {
+			m.Kept = true
+		} else {
+			m.Starred = true
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
+// PruneMedia clears media_path for files that are too old or that exceed a
+// total size cap, returning the file paths the caller should delete. Message
+// rows and metadata are kept. Zero values disable each limit.
+func (s *Store) PruneMedia(maxAgeDays int, maxMiB int64, now int64) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var paths []string
+	clear := func(chat, id, path string) {
+		if _, err := s.db.Exec(`UPDATE messages SET media_path = ''
+WHERE chat = ? AND id = ?`, chat, id); err == nil {
+			paths = append(paths, path)
+		}
+	}
+	if maxAgeDays > 0 {
+		cutoff := now - int64(maxAgeDays)*24*60*60
+		rows, err := s.db.Query(`
+SELECT chat, id, media_path FROM messages
+WHERE media_path <> '' AND ts < ? ORDER BY ts ASC`, cutoff)
+		if err != nil {
+			return nil, err
+		}
+		type row struct{ chat, id, path string }
+		var old []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.chat, &r.id, &r.path); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			old = append(old, r)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		for _, r := range old {
+			clear(r.chat, r.id, r.path)
+		}
+	}
+	if maxMiB > 0 {
+		capBytes := maxMiB << 20
+		for {
+			var total int64
+			if err := s.db.QueryRow(`
+SELECT COALESCE(SUM(media_size), 0) FROM messages WHERE media_path <> ''`).
+				Scan(&total); err != nil {
+				return paths, err
+			}
+			if total <= capBytes {
+				break
+			}
+			var chat, id, path string
+			var size int64
+			err := s.db.QueryRow(`
+SELECT chat, id, media_path, media_size FROM messages
+WHERE media_path <> '' ORDER BY ts ASC, rowid ASC LIMIT 1`).
+				Scan(&chat, &id, &path, &size)
+			if err == sql.ErrNoRows {
+				break
+			}
+			if err != nil {
+				return paths, err
+			}
+			clear(chat, id, path)
+		}
+	}
+	return paths, nil
 }
 
 func boolInt(v bool) int {

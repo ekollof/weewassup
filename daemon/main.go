@@ -21,13 +21,16 @@ func init() {
 
 func main() {
 	var (
-		socket   = flag.String("socket", "", "unix socket path")
-		stateDir = flag.String("state-dir", "", "state directory")
-		logPath  = flag.String("log", "", "log file")
-		mock     = flag.Bool("mock", false, "serve fake chats without connecting to WhatsApp")
-		noMedia  = flag.Bool("no-media", false, "do not download incoming media")
-		debug    = flag.Bool("debug", false, "verbose logging")
-		showVer  = flag.Bool("version", false, "print version")
+		socket          = flag.String("socket", "", "unix socket path")
+		stateDir        = flag.String("state-dir", "", "state directory")
+		logPath         = flag.String("log", "", "log file")
+		mock            = flag.Bool("mock", false, "serve fake chats without connecting to WhatsApp")
+		noMedia         = flag.Bool("no-media", false, "do not download incoming media")
+		debug           = flag.Bool("debug", false, "verbose logging")
+		showVer         = flag.Bool("version", false, "print version")
+		presenceAuto    = flag.Int("presence-auto-subscribe", -1, "recent DMs to auto-subscribe for presence (0 disables, -1 = default 15)")
+		mediaMaxAgeDays = flag.Int("media-max-age-days", 0, "delete downloaded media older than this many days (0 = keep)")
+		mediaMaxSizeMiB = flag.Int64("media-max-size-mib", 0, "total downloaded media cap in MiB, oldest first (0 = unlimited)")
 	)
 	flag.Parse()
 
@@ -70,6 +73,11 @@ func main() {
 		log.Fatalf("init: %v", err)
 	}
 	app.mediaEnabled = !*noMedia
+	if *presenceAuto >= 0 {
+		app.presenceAuto = *presenceAuto
+	}
+	app.mediaMaxAgeDays = *mediaMaxAgeDays
+	app.mediaMaxSizeMiB = *mediaMaxSizeMiB
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)

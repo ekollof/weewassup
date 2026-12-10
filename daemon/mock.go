@@ -31,7 +31,8 @@ func (a *App) seedMock() error {
 		{
 			chat: Chat{JID: "15551230001@s.whatsapp.net", Name: "Alice Example", Kind: "dm", LastTS: now - 60},
 			msgs: []Message{
-				{Chat: "15551230001@s.whatsapp.net", ChatName: "Alice Example", ID: "mock-a1", Sender: "15551230001@s.whatsapp.net", SenderName: "Alice Example", TS: now - 3000, Text: "Hey, testing the new client"},
+				{Chat: "15551230001@s.whatsapp.net", ChatName: "Alice Example", ID: "mock-a1", Sender: "15551230001@s.whatsapp.net", SenderName: "Alice Example", TS: now - 3000, Text: "Hey, testing the new client", Starred: true},
+				{Chat: "15551230001@s.whatsapp.net", ChatName: "Alice Example", ID: "mock-poll1", Sender: "15551230001@s.whatsapp.net", SenderName: "Alice Example", TS: now - 1200, Text: "[poll] Lunch? (Pizza / Sushi)", Raw: marshalRaw(buildPollMessage(nil, "Lunch?", []string{"Pizza", "Sushi"}, 1))},
 				{Chat: "15551230001@s.whatsapp.net", ChatName: "Alice Example", ID: "mock-a2", Sender: "mock@s.whatsapp.net", SenderName: "me", TS: now - 2900, Text: "It works", FromMe: true},
 				{Chat: "15551230001@s.whatsapp.net", ChatName: "Alice Example", ID: "mock-a3", Sender: "15551230001@s.whatsapp.net", SenderName: "Alice Example", TS: now - 60, Text: "Nice. Group buffers too?"},
 			},

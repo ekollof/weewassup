@@ -24,6 +24,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+type uploadKey struct {
+	client *wsClient
+	id     int64
+}
+
 type App struct {
 	socketPath string
 	stateDir   string
@@ -47,6 +52,12 @@ type App struct {
 	presenceMu   sync.Mutex
 	presenceChat map[string]string
 	presenceAt   map[string]time.Time
+	presenceAuto int
+
+	mediaMaxAgeDays int
+	mediaMaxSizeMiB int64
+	uploadsMu       sync.Mutex
+	uploads         map[uploadKey]context.CancelFunc
 
 	container *sqlstore.Container
 	cli       *whatsmeow.Client
@@ -91,6 +102,8 @@ func NewApp(socketPath, stateDir string, mock bool) (*App, error) {
 		newsletterQueued:   make(map[string]bool),
 		presenceChat:       make(map[string]string),
 		presenceAt:         make(map[string]time.Time),
+		presenceAuto:       15,
+		uploads:            make(map[uploadKey]context.CancelFunc),
 		closed:             make(chan struct{}),
 	}
 	if mock {
@@ -365,7 +378,18 @@ func (a *App) handle(c *wsClient, req request) {
 		}
 		err = a.sendReaction(ctx, req.Chat, req.MessageID, emoji)
 	case "upload":
-		err = a.Upload(ctx, req.Chat, req.Path, req.Caption)
+		uctx, cancel := a.registerUpload(c, req.ID)
+		err = a.Upload(uctx, req.Chat, req.Path, req.Caption,
+			func(state string, percent int) {
+				a.hub.broadcast(eventUploadProgress{
+					Event: "upload_progress", ID: req.ID, Chat: req.Chat,
+					State: state, Percent: percent, Path: req.Path,
+				})
+			})
+		cancel()
+		a.unregisterUpload(c, req.ID)
+	case "upload_cancel":
+		a.cancelUpload(c, req.UploadID)
 	case "read":
 		err = a.Read(ctx, req.Chat, req.MessageID, req.Sender, req.TS)
 	case "typing":
@@ -389,7 +413,7 @@ func (a *App) handle(c *wsClient, req request) {
 		resp.Contacts, err = a.Contacts(ctx)
 	case "export":
 		resp.Chat = req.Chat
-		resp.Name, err = a.ExportChat(req.Chat)
+		resp.Name, err = a.ExportChat(req.Chat, req.Format)
 	case "syncstate":
 		err = a.SyncChatState()
 	case "expire":
@@ -421,6 +445,45 @@ func (a *App) handle(c *wsClient, req request) {
 	case "invite":
 		resp.Chat = req.Chat
 		resp.Name, err = a.GroupInviteLink(ctx, req.Chat, req.Text == "reset")
+	case "poll":
+		resp.Chat = req.Chat
+		err = a.CreatePoll(ctx, req.Chat, req.Text, req.Options, req.MaxSelections)
+	case "polltargets":
+		resp.Chat = req.Chat
+		resp.Polls, err = a.PollTargets(req.Chat, req.Limit)
+	case "vote":
+		resp.Chat = req.Chat
+		err = a.VotePoll(ctx, req.Chat, req.MessageID, req.Options)
+	case "star", "unstar":
+		resp.Chat = req.Chat
+		err = a.SetStarred(ctx, req.Chat, req.MessageID, req.Cmd == "star")
+	case "keep", "unkeep":
+		resp.Chat = req.Chat
+		err = a.SetKept(ctx, req.Chat, req.MessageID, req.Cmd == "keep")
+	case "startargets", "keeptargets":
+		resp.Chat = req.Chat
+		resp.Messages, err = a.FlagTargets(req.Chat, req.Limit)
+	case "starred":
+		resp.Chat = req.Chat
+		resp.Messages, err = a.Flagged(req.Chat, "starred", req.Limit)
+	case "kept":
+		resp.Chat = req.Chat
+		resp.Messages, err = a.Flagged(req.Chat, "kept", req.Limit)
+	case "pinchat", "unpinchat":
+		resp.Chat = req.Chat
+		err = a.SetChatPinned(ctx, req.Chat, req.Cmd == "pinchat")
+	case "groupset":
+		resp.Chat = req.Chat
+		err = a.UpdateGroupSettings(ctx, req.Chat, req.State, req.Text)
+	case "location":
+		resp.Chat = req.Chat
+		err = a.SendLocation(ctx, req.Chat, req.Lat, req.Lng, req.Text, req.Caption)
+	case "contact":
+		resp.Chat = req.Chat
+		err = a.SendContact(ctx, req.Chat, req.Text, req.Phone)
+	case "sticker":
+		resp.Chat = req.Chat
+		err = a.SendSticker(ctx, req.Chat, req.Path)
 	case "version":
 		resp.Version = version
 	case "names":

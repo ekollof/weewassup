@@ -404,7 +404,41 @@ func (a *App) DownloadMessage(ctx context.Context, chat, id string) error {
 	return nil
 }
 
-func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
+type uploadProgressFunc func(state string, percent int)
+
+func (a *App) registerUpload(c *wsClient, id int64) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	a.uploadsMu.Lock()
+	if a.uploads == nil {
+		a.uploads = make(map[uploadKey]context.CancelFunc)
+	}
+	a.uploads[uploadKey{client: c, id: id}] = cancel
+	a.uploadsMu.Unlock()
+	return ctx, cancel
+}
+
+func (a *App) unregisterUpload(c *wsClient, id int64) {
+	a.uploadsMu.Lock()
+	delete(a.uploads, uploadKey{client: c, id: id})
+	a.uploadsMu.Unlock()
+}
+
+func (a *App) cancelUpload(c *wsClient, id int64) {
+	a.uploadsMu.Lock()
+	cancel := a.uploads[uploadKey{client: c, id: id}]
+	a.uploadsMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *App) Upload(ctx context.Context, chat, path, caption string, progress uploadProgressFunc) error {
+	report := func(state string, percent int) {
+		if progress != nil {
+			progress(state, percent)
+		}
+	}
+	report("reading", 5)
 	if chat == "" {
 		return fmt.Errorf("no chat")
 	}
@@ -419,7 +453,16 @@ func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
 		return fmt.Errorf("WhatsApp channels are read-only")
 	}
 	if a.mock {
-		return a.mockUpload(chat, path, caption, jid)
+		report("uploading", 50)
+		if err := ctx.Err(); err != nil {
+			report("cancelled", 0)
+			return err
+		}
+		if err := a.mockUpload(chat, path, caption, jid); err != nil {
+			return err
+		}
+		report("done", 100)
+		return nil
 	}
 	if a.cli == nil || !a.cli.IsLoggedIn() {
 		return errNotPaired
@@ -444,10 +487,20 @@ func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
 	}
 	kind := guessMediaKind(path, mimeType)
 	uploadType := uploadTypeFor(kind)
+	report("uploading", 50)
+	if err := ctx.Err(); err != nil {
+		report("cancelled", 0)
+		return err
+	}
 	upload, err := a.cli.Upload(ctx, data, uploadType)
 	if err != nil {
+		if ctx.Err() != nil {
+			report("cancelled", 0)
+			return ctx.Err()
+		}
 		return fmt.Errorf("upload: %w", err)
 	}
+	report("sending", 90)
 	name := filepath.Base(path)
 	msg := buildMediaMessage(kind, mimeType, name, caption, upload, data)
 	expiration := a.chatExpiration(chat)
@@ -481,6 +534,7 @@ func (a *App) Upload(ctx context.Context, chat, path, caption string) error {
 		return err
 	}
 	a.hub.broadcast(eventMessage{Event: "message", Message: m})
+	report("done", 100)
 	return nil
 }
 

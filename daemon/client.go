@@ -941,6 +941,10 @@ func (a *App) handleEvent(raw any) {
 		a.applyMute(evt)
 	case *events.Archive:
 		a.applyArchive(evt)
+	case *events.Pin:
+		a.applyPin(evt)
+	case *events.Star:
+		a.applyStar(evt)
 	case *events.NewsletterLiveUpdate:
 		go a.handleNewsletterUpdate(evt)
 	case *events.UndecryptableMessage:
@@ -1210,6 +1214,18 @@ func (a *App) onMessage(evt *events.Message) {
 		}
 	}
 	if a.handleReaction(evt) {
+		return
+	}
+	if keep := unwrapContent(evt.Message).GetKeepInChatMessage(); keep != nil {
+		key := keep.GetKey()
+		if key != nil && key.GetID() != "" {
+			kept := keep.GetKeepType() == waE2E.KeepType_KEEP_FOR_ALL
+			if _, err := a.store.SetMessageFlag(chat, key.GetID(), "kept", kept); err == nil {
+				a.hub.broadcast(eventMessageChanged{
+					Event: "message_changed", Chat: chat, ID: key.GetID(), Kind: "keep", On: kept,
+				})
+			}
+		}
 		return
 	}
 	viewOnce := evt.IsViewOnce || isViewOnce(evt.RawMessage)
@@ -1864,13 +1880,36 @@ func extractText(msg *waE2E.Message) string {
 		return "[album: " + strings.Join(parts, ", ") + "]"
 	}
 	if lm := m.GetLocationMessage(); lm != nil {
+		label := "[location"
 		if name := lm.GetName(); name != "" {
-			return "[location: " + name + "]"
+			label += ": " + name
 		}
-		return "[location]"
+		if addr := lm.GetAddress(); addr != "" {
+			if lm.GetName() == "" {
+				label += ": "
+			} else {
+				label += " ("
+			}
+			label += addr
+			if lm.GetName() != "" {
+				label += ")"
+			}
+		}
+		lat, lng := lm.GetDegreesLatitude(), lm.GetDegreesLongitude()
+		if lat != 0 || lng != 0 {
+			if lm.GetName() == "" && lm.GetAddress() == "" {
+				label += ":"
+			}
+			label += fmt.Sprintf(" %.6f,%.6f %s", lat, lng, mapsLink(lat, lng))
+		}
+		return label + "]"
 	}
 	if cm := m.GetContactMessage(); cm != nil {
-		return "[contact: " + cm.GetDisplayName() + "]"
+		label := "[contact: " + cm.GetDisplayName() + "]"
+		if phone := vcardPhone(cm.GetVcard()); phone != "" {
+			label = "[contact: " + cm.GetDisplayName() + " <" + phone + ">]"
+		}
+		return label
 	}
 	if ca := m.GetContactsArrayMessage(); ca != nil {
 		names := make([]string, 0, 3)

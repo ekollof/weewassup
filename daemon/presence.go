@@ -101,6 +101,13 @@ func (a *App) resetPresence() {
 
 const presenceAutoSubscribe = 15
 
+func (a *App) presenceAutoCount() int {
+	if a.presenceAuto < 0 {
+		return presenceAutoSubscribe
+	}
+	return a.presenceAuto
+}
+
 // subscribeRecentPresence asks for presence updates for a small set of recent
 // direct chats. WhatsApp requires one subscription per contact, so this is
 // deliberately bounded and paced.
@@ -110,6 +117,9 @@ func (a *App) subscribeRecentPresence() {
 	}
 	chats, err := a.store.ListChats(200)
 	if err != nil {
+		return
+	}
+	if a.presenceAutoCount() <= 0 {
 		return
 	}
 	count := 0
@@ -124,7 +134,7 @@ func (a *App) subscribeRecentPresence() {
 		}
 		a.SubscribePresence(context.Background(), chat.JID)
 		count++
-		if count >= presenceAutoSubscribe {
+		if count >= a.presenceAutoCount() {
 			return
 		}
 		select {

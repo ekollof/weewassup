@@ -15,14 +15,16 @@ func (a *App) ChatInfo(ctx context.Context, chat string) (*ChatInfo, error) {
 	}
 	stored, _ := a.store.Chat(chat)
 	info := &ChatInfo{
-		JID:      chat,
-		Name:     stored.Name,
-		Kind:     stored.Kind,
-		Unread:   stored.Unread,
-		LastTS:   stored.LastTS,
-		Muted:    stored.Muted,
-		Archived: stored.Archived,
-		Expires:  "off",
+		JID:         chat,
+		Name:        stored.Name,
+		Kind:        stored.Kind,
+		Unread:      stored.Unread,
+		LastTS:      stored.LastTS,
+		Muted:       stored.Muted,
+		Archived:    stored.Archived,
+		Pinned:      stored.Pinned,
+		Description: stored.Description,
+		Expires:     "off",
 	}
 	if stored.ExpiresIn > 0 {
 		info.Expires = formatTimer(uint32(stored.ExpiresIn))
@@ -62,6 +64,10 @@ func (a *App) ChatInfo(ctx context.Context, chat string) (*ChatInfo, error) {
 	}
 	info.Announce = group.IsAnnounce
 	info.Locked = group.IsLocked
+	if group.Topic != "" {
+		info.Description = group.Topic
+		_ = a.store.SetChatDescription(chat, group.Topic)
+	}
 	seconds := int64(0)
 	if group.IsEphemeral {
 		seconds = int64(group.DisappearingTimer)

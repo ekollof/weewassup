@@ -47,6 +47,8 @@ func attachExpiration(msg *waE2E.Message, seconds int64) {
 		msg.AudioMessage.ContextInfo = ci
 	case msg.GetDocumentMessage() != nil:
 		msg.DocumentMessage.ContextInfo = ci
+	case msg.GetStickerMessage() != nil:
+		msg.StickerMessage.ContextInfo = ci
 	}
 }
 
@@ -74,6 +76,8 @@ func attachForwardContext(msg *waE2E.Message, seconds int64) {
 		msg.AudioMessage.ContextInfo = ci
 	case msg.GetDocumentMessage() != nil:
 		msg.DocumentMessage.ContextInfo = ci
+	case msg.GetStickerMessage() != nil:
+		msg.StickerMessage.ContextInfo = ci
 	}
 }
 
@@ -174,5 +178,26 @@ func (a *App) expireMessages() {
 		for _, jid := range unmuted {
 			a.broadcastChat(jid)
 		}
+	}
+	a.pruneMedia(now)
+}
+
+// pruneMedia enforces the configured downloaded-media retention limits.
+func (a *App) pruneMedia(now int64) {
+	if a.mediaMaxAgeDays <= 0 && a.mediaMaxSizeMiB <= 0 {
+		return
+	}
+	paths, err := a.store.PruneMedia(a.mediaMaxAgeDays, a.mediaMaxSizeMiB, now)
+	if err != nil {
+		log.Printf("prune media: %v", err)
+		return
+	}
+	for _, path := range paths {
+		if path != "" {
+			_ = os.Remove(path)
+		}
+	}
+	if len(paths) > 0 {
+		log.Printf("pruned %d downloaded media file(s)", len(paths))
 	}
 }

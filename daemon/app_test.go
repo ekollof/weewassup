@@ -658,7 +658,7 @@ func TestExportChat(t *testing.T) {
 		}
 	}
 	a := &App{store: s, stateDir: t.TempDir()}
-	path, err := a.ExportChat(chat)
+	path, err := a.ExportChat(chat, "txt")
 	if err != nil {
 		t.Fatal(err)
 	}

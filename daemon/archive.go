@@ -22,6 +22,10 @@ func (a *App) applyArchive(evt *events.Archive) {
 		log.Printf("archive %s: %v", chat, err)
 		return
 	}
+	if archived {
+		// WhatsApp unpins a chat when it is archived.
+		_ = a.store.SetChatPinned(chat, false)
+	}
 	a.broadcastChat(chat)
 }
 
@@ -34,6 +38,9 @@ func (a *App) SetArchived(ctx context.Context, chat string, archived bool) error
 	if a.mock {
 		if err := a.store.SetChatArchived(chat, archived); err != nil {
 			return err
+		}
+		if archived {
+			_ = a.store.SetChatPinned(chat, false)
 		}
 		a.broadcastChat(chat)
 		return nil
@@ -57,6 +64,9 @@ func (a *App) SetArchived(ctx context.Context, chat string, archived bool) error
 	}
 	if err := a.store.SetChatArchived(chat, archived); err != nil {
 		return err
+	}
+	if archived {
+		_ = a.store.SetChatPinned(chat, false)
 	}
 	a.broadcastChat(chat)
 	return nil

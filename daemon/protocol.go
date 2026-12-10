@@ -11,41 +11,57 @@ import (
 )
 
 type request struct {
-	ID           int64    `json:"id"`
-	Cmd          string   `json:"cmd"`
-	Chat         string   `json:"chat,omitempty"`
-	Text         string   `json:"text,omitempty"`
-	Phone        string   `json:"phone,omitempty"`
-	Path         string   `json:"path,omitempty"`
-	Caption      string   `json:"caption,omitempty"`
-	MessageID    string   `json:"message_id,omitempty"`
-	Sender       string   `json:"sender,omitempty"`
-	State        string   `json:"state,omitempty"`
-	Source       string   `json:"source,omitempty"`
-	TS           int64    `json:"ts,omitempty"`
-	Limit        int      `json:"limit,omitempty"`
-	Before       int64    `json:"before,omitempty"`
-	Participants []string `json:"participants,omitempty"`
+	ID            int64    `json:"id"`
+	Cmd           string   `json:"cmd"`
+	Chat          string   `json:"chat,omitempty"`
+	Text          string   `json:"text,omitempty"`
+	Phone         string   `json:"phone,omitempty"`
+	Path          string   `json:"path,omitempty"`
+	Caption       string   `json:"caption,omitempty"`
+	MessageID     string   `json:"message_id,omitempty"`
+	Sender        string   `json:"sender,omitempty"`
+	State         string   `json:"state,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	TS            int64    `json:"ts,omitempty"`
+	Limit         int      `json:"limit,omitempty"`
+	Before        int64    `json:"before,omitempty"`
+	Participants  []string `json:"participants,omitempty"`
+	Options       []string `json:"options,omitempty"`
+	MaxSelections int      `json:"max_selections,omitempty"`
+	Lat           float64  `json:"lat,omitempty"`
+	Lng           float64  `json:"lng,omitempty"`
+	Format        string   `json:"format,omitempty"`
+	Kind          string   `json:"kind,omitempty"`
+	UploadID      int64    `json:"upload_id,omitempty"`
 }
 
 type Response struct {
-	ID            int64     `json:"id"`
-	Cmd           string    `json:"cmd"`
-	OK            bool      `json:"ok"`
-	Error         string    `json:"error,omitempty"`
-	State         string    `json:"state,omitempty"`
-	Me            string    `json:"me,omitempty"`
-	Chat          string    `json:"chat,omitempty"`
-	Name          string    `json:"name,omitempty"`
-	Version       string    `json:"version,omitempty"`
-	Chats         []Chat    `json:"chats,omitempty"`
-	Messages      []Message `json:"messages,omitempty"`
-	ChatsCount    int       `json:"chats_count,omitempty"`
-	MessagesCount int       `json:"messages_count,omitempty"`
-	Updated       int       `json:"updated,omitempty"`
-	Members       []Member  `json:"members,omitempty"`
-	Contacts      []Contact `json:"contacts,omitempty"`
-	Info          *ChatInfo `json:"info,omitempty"`
+	ID            int64        `json:"id"`
+	Cmd           string       `json:"cmd"`
+	OK            bool         `json:"ok"`
+	Error         string       `json:"error,omitempty"`
+	State         string       `json:"state,omitempty"`
+	Me            string       `json:"me,omitempty"`
+	Chat          string       `json:"chat,omitempty"`
+	Name          string       `json:"name,omitempty"`
+	Version       string       `json:"version,omitempty"`
+	Chats         []Chat       `json:"chats,omitempty"`
+	Messages      []Message    `json:"messages,omitempty"`
+	Polls         []PollTarget `json:"polls,omitempty"`
+	ChatsCount    int          `json:"chats_count,omitempty"`
+	MessagesCount int          `json:"messages_count,omitempty"`
+	Updated       int          `json:"updated,omitempty"`
+	Members       []Member     `json:"members,omitempty"`
+	Contacts      []Contact    `json:"contacts,omitempty"`
+	Info          *ChatInfo    `json:"info,omitempty"`
+}
+
+// PollTarget is a poll message plus its structured options for voting.
+type PollTarget struct {
+	Message
+	Options       []string `json:"options"`
+	PollName      string   `json:"poll_name,omitempty"`
+	MaxSelections int      `json:"max_selections,omitempty"`
 }
 
 type Member struct {
@@ -62,18 +78,20 @@ type Contact struct {
 }
 
 type ChatInfo struct {
-	JID      string `json:"jid"`
-	Name     string `json:"name,omitempty"`
-	Kind     string `json:"kind"`
-	Unread   int    `json:"unread,omitempty"`
-	LastTS   int64  `json:"last_ts,omitempty"`
-	Muted    bool   `json:"muted,omitempty"`
-	Archived bool   `json:"archived,omitempty"`
-	Expires  string `json:"expires,omitempty"`
-	Members  int    `json:"members,omitempty"`
-	Admins   int    `json:"admins,omitempty"`
-	Announce bool   `json:"announce,omitempty"`
-	Locked   bool   `json:"locked,omitempty"`
+	JID         string `json:"jid"`
+	Name        string `json:"name,omitempty"`
+	Kind        string `json:"kind"`
+	Unread      int    `json:"unread,omitempty"`
+	LastTS      int64  `json:"last_ts,omitempty"`
+	Muted       bool   `json:"muted,omitempty"`
+	Archived    bool   `json:"archived,omitempty"`
+	Pinned      bool   `json:"pinned,omitempty"`
+	Description string `json:"description,omitempty"`
+	Expires     string `json:"expires,omitempty"`
+	Members     int    `json:"members,omitempty"`
+	Admins      int    `json:"admins,omitempty"`
+	Announce    bool   `json:"announce,omitempty"`
+	Locked      bool   `json:"locked,omitempty"`
 }
 
 type eventStatus struct {
@@ -120,6 +138,16 @@ type eventMessageChanged struct {
 	Chat  string `json:"chat"`
 	ID    string `json:"id"`
 	Kind  string `json:"kind"`
+	On    bool   `json:"on,omitempty"`
+}
+
+type eventUploadProgress struct {
+	Event   string `json:"event"`
+	ID      int64  `json:"id"`
+	Chat    string `json:"chat,omitempty"`
+	State   string `json:"state"`
+	Percent int    `json:"percent"`
+	Path    string `json:"path,omitempty"`
 }
 
 type eventTyping struct {
