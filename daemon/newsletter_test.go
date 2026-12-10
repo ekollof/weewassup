@@ -4,8 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestNewsletterTargetParsing(t *testing.T) {
@@ -27,6 +30,36 @@ func TestNewsletterTargetParsing(t *testing.T) {
 		if _, _, err := newsletterTarget(bad); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
+	}
+}
+
+func TestIngestNewsletterMediaMetadata(t *testing.T) {
+	s := testStore(t)
+	a := &App{store: s, hub: newHub(), dlSem: make(chan struct{}, 2)}
+	jid := types.NewJID("123", types.NewsletterServer)
+	img := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		Caption:  proto.String("pic"),
+		Mimetype: proto.String("image/jpeg"),
+	}}
+	items := []*types.NewsletterMessage{{
+		MessageID: types.MessageID("img1"),
+		Timestamp: time.Unix(5000, 0),
+		Message:   img,
+	}}
+	a.ingestNewsletter(jid, "News", items, false)
+	msgs, err := s.Messages(jid.String(), 10, 0)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("Messages() = %+v, %v", msgs, err)
+	}
+	if msgs[0].MediaKind != "image" || msgs[0].MediaMIME != "image/jpeg" {
+		t.Fatalf("media metadata = %+v", msgs[0])
+	}
+	// Re-ingesting the same post (duplicate) must not duplicate the row
+	// or panic while queueing a download for the missing file.
+	a.ingestNewsletter(jid, "News", items, true)
+	msgs, _ = s.Messages(jid.String(), 10, 0)
+	if len(msgs) != 1 {
+		t.Fatalf("after duplicate ingest = %+v", msgs)
 	}
 }
 

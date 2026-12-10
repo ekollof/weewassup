@@ -357,7 +357,11 @@ func (a *App) ingestNewsletter(jid types.JID, name string, items []*types.Newsle
 		if viewOnce {
 			m.Raw = nil
 		}
-		if media := mediaRefFromMessage(msg); media != nil && !viewOnce {
+		var media *mediaRef
+		if !viewOnce {
+			media = mediaRefFromMessage(msg)
+		}
+		if media != nil {
 			m.MediaKind = media.Kind
 			m.MediaMIME = media.MIME
 			m.MediaName = media.Name
@@ -369,6 +373,15 @@ func (a *App) ingestNewsletter(jid types.JID, name string, items []*types.Newsle
 			continue
 		}
 		if !ok {
+			// Already stored (e.g. metadata-only from an earlier fetch
+			// before downloads were queued): still fetch the file so
+			// previews have something to show. The resync downloader
+			// broadcasts a media event only, no duplicate message line.
+			if media != nil {
+				a.downloadResyncMedia([]mediaDownloadJob{
+					{chat: chat, id: m.ID, ref: media},
+				})
+			}
 			continue
 		}
 		inserted++
@@ -376,10 +389,20 @@ func (a *App) ingestNewsletter(jid types.JID, name string, items []*types.Newsle
 			lastTS = m.TS
 		}
 		if !live {
+			if media != nil {
+				a.downloadResyncMedia([]mediaDownloadJob{
+					{chat: chat, id: m.ID, ref: media},
+				})
+			}
 			continue
 		}
 		if err := a.store.AddUnread(chat, 1); err != nil {
 			log.Printf("newsletter unread %s: %v", chat, err)
+		}
+		if media != nil && a.queueDownload(m, media) {
+			// Inline image download broadcasts the message event itself
+			// once the file lands (mirrors onMessage).
+			continue
 		}
 		a.hub.broadcast(eventMessage{Event: "message", Message: m})
 	}
