@@ -5011,7 +5011,7 @@ wassup_groupset_form_submit(const struct wassup_form_field *fields,
                             size_t error_size)
 {
     static const char *names[] = {
-        "name", "description", "locked", "announce", "expire",
+        "name", "description", "locked", "announce", "expire", "photo",
     };
     size_t i;
     int sent = 0;
@@ -5438,7 +5438,7 @@ cmd_groupset(const struct t_wassup_cmd_ctx *ctx)
         return WEECHAT_RC_OK;
     }
     {
-        struct wassup_form_field fields[5];
+        struct wassup_form_field fields[6];
 
         snprintf(wassup_groupset_chat, sizeof(wassup_groupset_chat), "%s",
                  chat->jid);
@@ -5451,7 +5451,9 @@ cmd_groupset(const struct t_wassup_cmd_ctx *ctx)
                  "Announce only (on/off, blank = unchanged)");
         snprintf(fields[4].label, sizeof(fields[4].label),
                  "Disappearing timer (off|24h|7d|90d, blank = unchanged)");
-        if (!wassup_form_open("groupset", "Group settings", fields, 5,
+        snprintf(fields[5].label, sizeof(fields[5].label),
+                 "Group photo JPEG path (blank = unchanged, remove = clear)");
+        if (!wassup_form_open("groupset", "Group settings", fields, 6,
                               &wassup_groupset_form_submit, NULL, NULL))
             wassup_error("could not open the group settings form");
     }

@@ -131,7 +131,7 @@ weemoji shortcodes after `react`, and filenames after `upload`.
 | `/cwassup keep [<id>]` / `unkeep [<id>]` | Keep a message in a disappearing chat |
 | `/cwassup kept` | List kept messages in this chat |
 | `/cwassup pinchat` / `unpinchat` | Pin this chat to the top of chat lists |
-| `/cwassup groupset [<field> <value>]` | Change group name/description/locked/announce/expire, or open a form |
+| `/cwassup groupset [<field> <value>]` | Change group name/description/locked/announce/expire/photo (JPEG path, or `remove`), or open a form |
 | `/cwassup location <lat> <lng> [name]` | Send a location pin |
 | `/cwassup contact <phone> [name]` | Send a contact card |
 | `/cwassup sticker <file.webp>` | Send a WebP sticker |

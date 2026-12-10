@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -535,13 +536,64 @@ func (a *App) UpdateGroupSettings(ctx context.Context, chat, field, value string
 		}
 		a.addSystemMessage(chat, systemID(time.Now().Unix(), "announce"),
 			"group announce setting changed", time.Now().Unix())
+	case "photo":
+		if err := a.setGroupPhoto(ctx, jid, chat, value); err != nil {
+			return err
+		}
 	case "expire":
 		_, _, err := a.SetExpiration(ctx, chat, value)
 		return err
 	default:
-		return fmt.Errorf("unknown group setting %q (name, description, locked, announce, expire)", field)
+		return fmt.Errorf("unknown group setting %q (name, description, locked, announce, expire, photo)", field)
 	}
 	a.broadcastChat(chat)
+	return nil
+}
+
+// setGroupPhoto sets or removes (empty value or "remove") the group photo
+// from a local JPEG file.
+func (a *App) setGroupPhoto(ctx context.Context, jid types.JID, chat, value string) error {
+	value = strings.TrimSpace(value)
+	remove := value == "" || strings.EqualFold(value, "remove")
+	var data []byte
+	if !remove {
+		path := value
+		if strings.HasPrefix(path, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				path = filepath.Join(home, path[2:])
+			}
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("group photo: %w", err)
+		}
+		if !st.Mode().IsRegular() {
+			return fmt.Errorf("group photo %s is not a regular file", path)
+		}
+		if st.Size() > 10<<20 {
+			return fmt.Errorf("group photo is larger than 10 MiB")
+		}
+		data, err = os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if len(data) < 3 || data[0] != 0xFF || data[1] != 0xD8 || data[2] != 0xFF {
+			return fmt.Errorf("group photo must be a JPEG file")
+		}
+	}
+	if !a.mock {
+		if a.cli == nil || !a.cli.IsLoggedIn() {
+			return errNotPaired
+		}
+		if _, err := a.cli.SetGroupPhoto(ctx, jid, data); err != nil {
+			return err
+		}
+	}
+	what := "group photo changed"
+	if remove {
+		what = "group photo removed"
+	}
+	a.addSystemMessage(chat, systemID(time.Now().Unix(), "photo"), what, time.Now().Unix())
 	return nil
 }
 

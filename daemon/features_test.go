@@ -265,6 +265,36 @@ func TestResolveAccountDirs(t *testing.T) {
 	}
 }
 
+func TestGroupSettingsPhotoMock(t *testing.T) {
+	s := testStore(t)
+	a := &App{mock: true, store: s, hub: newHub(), stateDir: t.TempDir()}
+	chat := "120363000000000001@g.us"
+	if err := s.UpsertChat(Chat{JID: chat, Name: "Test Group", Kind: "group"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	jpeg := filepath.Join(t.TempDir(), "photo.jpg")
+	if err := os.WriteFile(jpeg, []byte{0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateGroupSettings(ctx, chat, "photo", jpeg); err != nil {
+		t.Fatal(err)
+	}
+	png := filepath.Join(t.TempDir(), "photo.png")
+	if err := os.WriteFile(png, []byte{0x89, 'P', 'N', 'G'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateGroupSettings(ctx, chat, "photo", png); err == nil {
+		t.Fatal("non-JPEG group photo accepted")
+	}
+	if err := a.UpdateGroupSettings(ctx, chat, "photo", "/nonexistent/photo.jpg"); err == nil {
+		t.Fatal("missing group photo accepted")
+	}
+	if err := a.UpdateGroupSettings(ctx, chat, "photo", "remove"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPresenceAutoCount(t *testing.T) {
 	a := &App{presenceAuto: -1}
 	if a.presenceAutoCount() != 15 {
