@@ -145,6 +145,8 @@ weemoji shortcodes after `react`, and filenames after `upload`.
 | `/cwassup create ["<name>" <phone\|jid> ...]` | Create a group, or open a guided form when arguments are missing |
 | `/cwassup join <link>` | Join a group from a `chat.whatsapp.com` invite link |
 | `/cwassup invite [-reset]` | Show the current group invite link, or reset it |
+| `/cwassup follow <link\|code\|jid>` | Follow a WhatsApp channel from its invite link |
+| `/cwassup unfollow [<link\|code\|jid>]` | Unfollow a channel (current buffer by default) |
 | `/cwassup add [<phone\|jid> ...]` | Add members, or pick from contacts when no arguments |
 | `/cwassup remove <phone\|jid> [...]` | Remove members from the current group |
 | `/cwassup promote <phone\|jid> [...]` | Make members group admins |
@@ -278,7 +280,11 @@ mirroring a local “clear chat”.
 
 Followed WhatsApp channels appear as read-only buffers. The daemon lists
 subscriptions on connect, fetches the latest posts for channels without local
-history, and keeps a live-update subscription alive while connected.
+history, and keeps a live-update subscription alive while connected. Join a
+channel from WeeChat with `/cwassup follow
+https://whatsapp.com/channel/<invite-code>` (a bare invite code or an
+`@newsletter` JID works too); `/cwassup unfollow` leaves the current channel
+buffer and drops its local chat.
 `/cwassup resync` fetches the newest posts for the current channel. Channel
 buffers refuse typing, sending, uploads and reactions; use the phone to post.
 

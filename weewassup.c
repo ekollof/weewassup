@@ -2257,6 +2257,28 @@ wassup_handle_response(struct json_object *obj)
             wassup_cmd_open(jid);
         }
     }
+    else if (strcmp(cmd, "follow") == 0)
+    {
+        const char *jid = wassup_jstr(obj, "chat");
+        const char *name = wassup_jstr(obj, "name");
+
+        if (jid && jid[0])
+        {
+            wassup_chat_ensure(wassup_account, jid, name, "channel", 1);
+            wassup_printf("%sfollowing channel %s (%s)",
+                          weechat_prefix("network"),
+                          (name && name[0]) ? name : jid, jid);
+            wassup_cmd_open(jid);
+        }
+    }
+    else if (strcmp(cmd, "unfollow") == 0)
+    {
+        const char *name = wassup_jstr(obj, "name");
+        const char *jid = wassup_jstr(obj, "chat");
+
+        wassup_printf("%sunfollowed channel %s", weechat_prefix("network"),
+                      (name && name[0]) ? name : (jid ? jid : "?"));
+    }
     else if (strcmp(cmd, "create") == 0)
     {
         const char *jid = wassup_jstr(obj, "chat");
@@ -3017,6 +3039,7 @@ static int cmd_quit(const struct t_wassup_cmd_ctx *ctx);
 static int cmd_debug(const struct t_wassup_cmd_ctx *ctx);
 static int cmd_version(const struct t_wassup_cmd_ctx *ctx);
 static int cmd_help(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_follow(const struct t_wassup_cmd_ctx *ctx);
 static int cmd_poll(const struct t_wassup_cmd_ctx *ctx);
 static int cmd_vote(const struct t_wassup_cmd_ctx *ctx);
 static int cmd_star(const struct t_wassup_cmd_ctx *ctx);
@@ -3060,6 +3083,8 @@ static const struct t_wassup_command wassup_commands[] = {
     {"create", "[\"<name>\" <phone|jid> [more...]]", NULL, "Create a group, or open a guided form", cmd_create},
     {"join", "<link>", NULL, "Join a group from a chat.whatsapp.com link", cmd_join},
     {"invite", "[-reset]", "-reset", "Show the group invite link, or reset it", cmd_invite},
+    {"follow", "<link|code|jid>", NULL, "Follow a WhatsApp channel/newsletter", cmd_follow},
+    {"unfollow", "[<link|code|jid>]", NULL, "Unfollow the current or named channel", cmd_follow},
     {"add", "[<phone|jid> ...]", "%(wassup_participants)", "Add members, or pick from contacts", cmd_group_members},
     {"remove", "<phone|jid> [more...]", "%(wassup_participants)", "Remove members from the current group", cmd_group_members},
     {"promote", "<phone|jid> [more...]", "%(wassup_participants)", "Make members group admins", cmd_group_members},
@@ -5304,6 +5329,57 @@ cmd_pinchat(const struct t_wassup_cmd_ctx *ctx)
     {
         json_object_object_add(request, "chat",
                                json_object_new_string(chat->jid));
+        wassup_request_send(wassup_account, request);
+    }
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_follow(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+    int follow = weechat_strcasecmp(cmd, "follow") == 0;
+
+    (void)argv;
+    if (follow)
+    {
+        if (argc < 3)
+        {
+            wassup_error("usage: /cwassup follow "
+                         "<whatsapp.com/channel link, invite code or @newsletter JID>");
+            return WEECHAT_RC_OK;
+        }
+        request = wassup_request_new(wassup_account, "follow");
+        if (request)
+        {
+            json_object_object_add(request, "text",
+                                   json_object_new_string(argv_eol[2]));
+            wassup_request_send(wassup_account, request);
+        }
+        return WEECHAT_RC_OK;
+    }
+    chat = wassup_command_chat(buffer);
+    if (argc < 3 && (!chat || !chat->kind ||
+                     strcmp(chat->kind, "channel") != 0))
+    {
+        wassup_error("usage: /cwassup unfollow [<link|code|jid>] "
+                     "(or run it in a channel buffer)");
+        return WEECHAT_RC_OK;
+    }
+    request = wassup_request_new(wassup_account, "unfollow");
+    if (request)
+    {
+        if (chat && chat->kind && strcmp(chat->kind, "channel") == 0)
+            json_object_object_add(request, "chat",
+                                   json_object_new_string(chat->jid));
+        if (argc >= 3)
+            json_object_object_add(request, "text",
+                                   json_object_new_string(argv_eol[2]));
         wassup_request_send(wassup_account, request);
     }
     return WEECHAT_RC_OK;

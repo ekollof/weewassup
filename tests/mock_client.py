@@ -154,6 +154,15 @@ def main():
     with open(resp["name"]) as f:
         assert "integration test" in f.read()
 
+    # Channel follow validates the link shape, then refuses in mock mode.
+    rid = c.send("follow", text="https://example.com/channel/abc")
+    resp = c.wait(rid)
+    assert not resp["ok"], resp
+    rid = c.send("follow",
+                 text="https://whatsapp.com/channel/0029Va7NyK0KwqSa2TL4tY3F")
+    resp = c.wait(rid)
+    assert not resp["ok"] and "mock" in resp["error"], resp
+
     rid = c.send("quit")
     resp = c.wait(rid)
     assert resp["ok"], resp

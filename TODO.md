@@ -43,9 +43,11 @@ limits or needs a real account to verify.
 
 ## Blocked by WhatsApp protocol limits (documented, not faked)
 
-- [ ] Newsletter live updates are implemented but unverified: the test
-  account follows no channels. Needs an account that follows a channel and
-  a live post to confirm end-to-end. Code path: `daemon/newsletter.go`.
+- [ ] Newsletter live updates are implemented (including `/cwassup follow`
+  from an invite link) but unverified against a real channel: the test
+  account follows no channels. Follow one with `/cwassup follow
+  https://whatsapp.com/channel/<code>` and wait for a live post to confirm
+  end-to-end. Code path: `daemon/newsletter.go`.
 - [ ] DM disappearing timers cannot be queried on demand; the daemon learns
   them from messages/protocol events (`EPHEMERAL_SETTING`). Kept in sync
   when an event arrives; `/cwassup expire` still works for setting them.

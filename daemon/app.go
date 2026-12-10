@@ -445,6 +445,10 @@ func (a *App) handle(c *wsClient, req request) {
 	case "invite":
 		resp.Chat = req.Chat
 		resp.Name, err = a.GroupInviteLink(ctx, req.Chat, req.Text == "reset")
+	case "follow":
+		resp.Chat, resp.Name, err = a.FollowNewsletter(ctx, req.Text)
+	case "unfollow":
+		resp.Chat, resp.Name, err = a.UnfollowNewsletter(ctx, req.Chat, req.Text)
 	case "poll":
 		resp.Chat = req.Chat
 		err = a.CreatePoll(ctx, req.Chat, req.Text, req.Options, req.MaxSelections)

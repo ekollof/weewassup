@@ -19,6 +19,7 @@ def run(data, remaining_calls):
     cases = [
         ("/cwassup sea", "/cwassup search ", "subcommand"),
         ("/cwassup logo", "/cwassup logout ", "subcommand prefix"),
+        ("/cwassup fol", "/cwassup follow ", "follow subcommand"),
         ("/cwassup logout -", "/cwassup logout -yes ", "fixed option"),
         ("/cwassup invite -", "/cwassup invite -reset ", "fixed option 2"),
         ("/cwassup expire 2", "/cwassup expire 24h ", "expire value"),

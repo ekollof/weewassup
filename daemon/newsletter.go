@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -51,6 +53,139 @@ func (a *App) syncNewsletters() {
 		}
 		a.subscribeNewsletter(gen, meta.ID, 0)
 	}
+}
+
+// newsletterTarget classifies user input for follow/unfollow: a channel
+// invite link, a bare invite code, or a @newsletter JID.
+func newsletterTarget(input string) (jid types.JID, invite string, err error) {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return types.EmptyJID, "", fmt.Errorf("empty channel link or JID")
+	}
+	if strings.Contains(input, "@newsletter") {
+		parsed, perr := parseJID(input)
+		if perr != nil {
+			return types.EmptyJID, "", perr
+		}
+		if parsed.Server != types.NewsletterServer {
+			return types.EmptyJID, "", fmt.Errorf("%s is not a channel JID", input)
+		}
+		return parsed, "", nil
+	}
+	code := input
+	if i := strings.Index(code, "whatsapp.com/channel/"); i >= 0 {
+		code = code[i+len("whatsapp.com/channel/"):]
+	} else if strings.Contains(input, "/") || strings.Contains(input, ".") {
+		return types.EmptyJID, "", fmt.Errorf("use a whatsapp.com/channel/ link, invite code or @newsletter JID")
+	}
+	// Strip any query/fragment/path tail from the invite code.
+	if i := strings.IndexAny(code, "/?#"); i >= 0 {
+		code = code[:i]
+	}
+	if code == "" {
+		return types.EmptyJID, "", fmt.Errorf("empty channel invite code")
+	}
+	for _, r := range code {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' ||
+			r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return types.EmptyJID, "", fmt.Errorf("invalid channel invite code %q", input)
+		}
+	}
+	return types.EmptyJID, code, nil
+}
+
+func (a *App) resolveNewsletter(ctx context.Context, input string) (*types.NewsletterMetadata, error) {
+	jid, invite, err := newsletterTarget(input)
+	if err != nil {
+		return nil, err
+	}
+	if a.mock {
+		return nil, fmt.Errorf("channel follow is not available in mock mode")
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return nil, errNotPaired
+	}
+	var meta *types.NewsletterMetadata
+	if invite != "" {
+		meta, err = a.cli.GetNewsletterInfoWithInvite(ctx, invite)
+	} else {
+		meta, err = a.cli.GetNewsletterInfo(ctx, jid)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if meta == nil || meta.ID.IsEmpty() {
+		return nil, fmt.Errorf("channel not found")
+	}
+	return meta, nil
+}
+
+func (a *App) currentNewsletterGeneration() int {
+	a.newsletterMu.Lock()
+	defer a.newsletterMu.Unlock()
+	return a.newsletterGen
+}
+
+// FollowNewsletter follows (joins) a channel from an invite link, invite
+// code or @newsletter JID, then seeds local history and live updates.
+func (a *App) FollowNewsletter(ctx context.Context, input string) (string, string, error) {
+	meta, err := a.resolveNewsletter(ctx, input)
+	if err != nil {
+		return "", "", err
+	}
+	if err := a.cli.FollowNewsletter(ctx, meta.ID); err != nil {
+		return "", "", err
+	}
+	chat := meta.ID.String()
+	name := meta.ThreadMeta.Name.Text
+	if name == "" {
+		name = a.chatName(chat, "")
+	}
+	if err := a.store.UpsertChat(Chat{JID: chat, Name: name, Kind: "channel"}); err != nil {
+		return chat, name, err
+	}
+	a.hub.broadcast(eventChat{Event: "chat", Chat: Chat{JID: chat, Name: name, Kind: "channel"}})
+	fctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	a.fetchNewsletter(fctx, meta.ID, name, newsletterFetchCount, false)
+	cancel()
+	a.subscribeNewsletter(a.currentNewsletterGeneration(), meta.ID, 0)
+	return chat, name, nil
+}
+
+// UnfollowNewsletter leaves a channel identified by the current chat JID
+// and/or an invite link/code/JID argument, and drops its local chat.
+func (a *App) UnfollowNewsletter(ctx context.Context, chat, input string) (string, string, error) {
+	var jid types.JID
+	if chat != "" {
+		if parsed, err := parseJID(chat); err == nil &&
+			parsed.Server == types.NewsletterServer {
+			jid = parsed
+		}
+	}
+	name := ""
+	if jid.IsEmpty() {
+		meta, err := a.resolveNewsletter(ctx, input)
+		if err != nil {
+			return "", "", err
+		}
+		jid = meta.ID
+		name = meta.ThreadMeta.Name.Text
+	}
+	if a.mock {
+		return "", "", fmt.Errorf("channel follow is not available in mock mode")
+	}
+	if a.cli == nil || !a.cli.IsLoggedIn() {
+		return "", "", errNotPaired
+	}
+	if err := a.cli.UnfollowNewsletter(ctx, jid); err != nil {
+		return "", "", err
+	}
+	target := jid.String()
+	if name == "" {
+		name = a.chatName(target, "")
+	}
+	a.deleteChat(jid)
+	return target, name, nil
 }
 
 func (a *App) currentNewsletterGen(gen int) bool {
