@@ -2571,64 +2571,142 @@ wassup_open_file_cb(const void *pointer, void *data, const char *signal,
     return WEECHAT_RC_OK;
 }
 
+struct t_wassup_cmd_ctx
+{
+    struct t_gui_buffer *buffer;
+    int argc;
+    char **argv;
+    char **argv_eol;
+};
+
+typedef int (*wassup_cmd_fn)(const struct t_wassup_cmd_ctx *ctx);
+
+static int cmd_connect(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_reconnect(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_disconnect(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_logout(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_pair(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_status(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_chats(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_names(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_contacts(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_syncstate(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_open(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_history(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_more(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_search(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_resync(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_reparse(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_create(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_join(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_invite(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_group_members(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_members(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_leave(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_expire(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_mute(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_archive(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_forget(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_clear(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_send(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_reply(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_edit(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_forward(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_download(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_pin(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_info(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_export(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_delete(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_react(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_upload(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_read(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_quit(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_debug(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_version(const struct t_wassup_cmd_ctx *ctx);
+static int cmd_help(const struct t_wassup_cmd_ctx *ctx);
+
+/* One row per /cwassup subcommand: dispatch, Tab completion, /help args and
+ * the help listing are all generated from this table. */
+struct t_wassup_command
+{
+    const char *name;
+    const char *usage;      /* arguments as shown in /help, NULL for none */
+    const char *completion; /* argument completion template, NULL for none */
+    const char *help;
+    wassup_cmd_fn handler;
+};
+
+static const struct t_wassup_command wassup_commands[] = {
+    {"connect", NULL, NULL, "Start weewassupd / connect to WhatsApp", cmd_connect},
+    {"reconnect", NULL, NULL, "Reconnect the WhatsApp websocket", cmd_reconnect},
+    {"disconnect", NULL, NULL, "Drop the WhatsApp websocket (session kept)", cmd_disconnect},
+    {"logout", "-yes", "-yes", "Unlink this device and delete the local session", cmd_logout},
+    {"pair", "<phone>", NULL, "Pair with a phone number (digits, international)", cmd_pair},
+    {"status", NULL, NULL, "Show connection and local history status", cmd_status},
+    {"chats", NULL, NULL, "List known chats", cmd_chats},
+    {"names", NULL, NULL, "Refresh DM names from contacts", cmd_names},
+    {"contacts", NULL, NULL, "Pick a contact to start a chat", cmd_contacts},
+    {"syncstate", NULL, NULL, "Re-sync deleted/muted/archived chat state", cmd_syncstate},
+    {"open", "[name|jid|phone]", "%(wassup_chats)", "Open a chat (picker when ambiguous or empty)", cmd_open},
+    {"history", "[count]", NULL, "Load local history into the current chat", cmd_history},
+    {"more", "[count]", NULL, "Load older local history into the current chat", cmd_more},
+    {"search", "[-all] <text>", "-all", "Search local history (current chat or all)", cmd_search},
+    {"resync", "[count]", NULL, "Re-fetch recent history from the phone", cmd_resync},
+    {"reparse", "[-all] [count]", "-all", "Re-parse stored raw messages locally", cmd_reparse},
+    {"create", "[\"<name>\" <phone|jid> [more...]]", NULL, "Create a group, or open a guided form", cmd_create},
+    {"join", "<link>", NULL, "Join a group from a chat.whatsapp.com link", cmd_join},
+    {"invite", "[-reset]", "-reset", "Show the group invite link, or reset it", cmd_invite},
+    {"add", "[<phone|jid> ...]", "%(wassup_participants)", "Add members, or pick from contacts", cmd_group_members},
+    {"remove", "<phone|jid> [more...]", "%(wassup_participants)", "Remove members from the current group", cmd_group_members},
+    {"promote", "<phone|jid> [more...]", "%(wassup_participants)", "Make members group admins", cmd_group_members},
+    {"demote", "<phone|jid> [more...]", "%(wassup_participants)", "Remove admin rights from members", cmd_group_members},
+    {"members", NULL, NULL, "Pick a group member to promote, demote or remove", cmd_members},
+    {"leave", "-yes", "-yes", "Leave the current group", cmd_leave},
+    {"expire", "<off|24h|7d|90d>", "off|24h|7d|90d", "Set disappearing messages", cmd_expire},
+    {"mute", "[8h|1d|1w|forever]", "8h|1d|1w|forever", "Mute the current chat", cmd_mute},
+    {"unmute", NULL, NULL, "Unmute the current chat", cmd_mute},
+    {"archive", NULL, NULL, "Archive the current chat", cmd_archive},
+    {"unarchive", NULL, NULL, "Unarchive the current chat", cmd_archive},
+    {"forget", "[<name|jid>] -yes", "%(wassup_chats)|-yes", "Remove local history (phone unchanged)", cmd_forget},
+    {"clear", "-yes", "-yes", "Clear local messages but keep the chat", cmd_clear},
+    {"send", "<text>", NULL, "Send text to the current chat", cmd_send},
+    {"reply", "[<text>|-cancel]", NULL, "Reply to the latest incoming message, or pick a target", cmd_reply},
+    {"edit", "[-cancel]", NULL, "Pick one of your messages and edit its text", cmd_edit},
+    {"forward", NULL, NULL, "Pick a message and a destination chat", cmd_forward},
+    {"download", NULL, NULL, "Pick stored media and download it", cmd_download},
+    {"pin", NULL, NULL, "Pin a message for everyone", cmd_pin},
+    {"unpin", NULL, NULL, "Unpin a message for everyone", cmd_pin},
+    {"info", NULL, NULL, "Show chat type, flags and group details", cmd_info},
+    {"export", "[txt|json|html]", NULL, "Write the current chat to a local text file", cmd_export},
+    {"delete", NULL, NULL, "Pick one of your messages and revoke it", cmd_delete},
+    {"react", "[emoji] [id]", "%(wassup_emojis)", "React to a message (picker without emoji)", cmd_react},
+    {"unreact", "[id]", NULL, "Remove your reaction", cmd_react},
+    {"upload", "<file> [caption]", "%(filename)", "Send a file to the current chat", cmd_upload},
+    {"read", NULL, NULL, "Mark the current chat read", cmd_read},
+    {"quit", NULL, NULL, "Stop weewassupd", cmd_quit},
+    {"debug", NULL, NULL, "Toggle raw JSON logging", cmd_debug},
+    {"version", NULL, NULL, "Show plugin and daemon versions", cmd_version},
+    {"help", NULL, NULL, "Show this help", cmd_help},
+};
+
 static void
 wassup_cmd_help(void)
 {
+    size_t i;
+
     wassup_printf("%s/cwassup <command>%s", weechat_color("bold"),
                   weechat_color("reset"));
-    wassup_printf("  connect              Start weewassupd / connect to WhatsApp");
-    wassup_printf("  reconnect            Reconnect the WhatsApp websocket");
-    wassup_printf("  disconnect           Drop the WhatsApp websocket (session kept)");
-    wassup_printf("  logout -yes          Unlink this device and delete the local session");
-    wassup_printf("  pair <phone>         Pair with a phone number (digits, international)");
-    wassup_printf("  status               Show connection and local history status");
-    wassup_printf("  chats                List known chats");
-    wassup_printf("  names                Refresh DM names from contacts");
-    wassup_printf("  syncstate            Re-sync deleted/muted/archived chat state");
-    wassup_printf("  contacts             Pick a contact to start a chat");
-    wassup_printf("  open [name|jid|phone] Open a chat (picker when ambiguous or empty)");
-    wassup_printf("  history [count]      Load local history into the current chat");
-    wassup_printf("  more [count]         Load older local history into the current chat");
-    wassup_printf("  search [-all] <text> Search local history (current chat or all)");
-    wassup_printf("  resync [count]       Re-fetch recent history from the phone");
-    wassup_printf("  reparse [count]      Re-parse stored raw messages locally");
-    wassup_printf("  create [\"<name>\" <phone|jid> [more...]]");
-    wassup_printf("                       Create a group, or open a guided form");
-    wassup_printf("  join <link>          Join a group from a chat.whatsapp.com link");
-    wassup_printf("  invite [-reset]      Show the group invite link, or reset it");
-    wassup_printf("  add [<phone|jid> ...]");
-    wassup_printf("                       Add members, or pick from contacts");
-    wassup_printf("  remove <phone|jid> [more...]");
-    wassup_printf("                       Remove members from the current group");
-    wassup_printf("  promote <phone|jid> [more...]");
-    wassup_printf("                       Make members group admins");
-    wassup_printf("  demote <phone|jid> [more...]");
-    wassup_printf("                       Remove admin rights from members");
-    wassup_printf("  members              Pick a group member to promote, demote or remove");
-    wassup_printf("  leave -yes           Leave the current group");
-    wassup_printf("  expire <timer>       Set disappearing messages (off|24h|7d|90d)");
-    wassup_printf("  mute [8h|1d|1w|forever]  Mute the current chat");
-    wassup_printf("  unmute               Unmute the current chat");
-    wassup_printf("  archive              Archive the current chat");
-    wassup_printf("  unarchive            Unarchive the current chat");
-    wassup_printf("  forget -yes          Remove local history (phone unchanged)");
-    wassup_printf("  clear -yes           Clear local messages but keep the chat");
-    wassup_printf("  send <text>          Send text to the current chat");
-    wassup_printf("  reply <text>         Reply to the latest incoming message");
-    wassup_printf("  edit                 Pick one of your messages and edit its text");
-    wassup_printf("  forward              Pick a message and a destination chat");
-    wassup_printf("  download             Pick stored media and download it");
-    wassup_printf("  pin | unpin          Pin or unpin a message for everyone");
-    wassup_printf("  info                 Show chat type, flags and group details");
-    wassup_printf("  export               Write the current chat to a local text file");
-    wassup_printf("  delete               Pick one of your messages and revoke it");
-    wassup_printf("  react [emoji] [id]   React to a message (picker without emoji)");
-    wassup_printf("  unreact [id]         Remove your reaction");
-    wassup_printf("  upload <file> [cap]  Send a file to the current chat");
-    wassup_printf("  read                 Mark the current chat read");
-    wassup_printf("  quit                 Stop weewassupd");
-    wassup_printf("  debug                Toggle raw JSON logging");
-    wassup_printf("  version              Show plugin and daemon versions");
+    for (i = 0; i < sizeof(wassup_commands) / sizeof(wassup_commands[0]); i++)
+    {
+        const struct t_wassup_command *c = &wassup_commands[i];
+        char usage[128];
+
+        if (c->usage && c->usage[0])
+            snprintf(usage, sizeof(usage), "%s %s", c->name, c->usage);
+        else
+            snprintf(usage, sizeof(usage), "%s", c->name);
+        wassup_printf("  %-28s %s", usage, c->help);
+    }
 }
 
 static struct t_wassup_chat *
@@ -2918,31 +2996,40 @@ wassup_open_create_form(const char *name)
 }
 
 static int
-wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
-                  int argc, char **argv, char **argv_eol)
+cmd_connect(const struct t_wassup_cmd_ctx *ctx)
 {
-    const char *cmd;
-    struct t_wassup_chat *chat;
-    struct json_object *request;
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
 
-    (void)pointer;
-    (void)data;
+    (void)buffer;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)cmd;
+    (void)chat;
+    (void)request;
+    wassup_daemon_connect(1);
+    return WEECHAT_RC_OK;
+}
+static int
+cmd_reconnect(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
 
-    if (!wassup_account)
-        return WEECHAT_RC_OK;
-    if (argc < 2)
-    {
-        wassup_cmd_help();
-        return WEECHAT_RC_OK;
-    }
-    cmd = argv[1];
-
-    if (weechat_strcasecmp(cmd, "connect") == 0)
-    {
-        wassup_daemon_connect(1);
-    }
-    else if (weechat_strcasecmp(cmd, "reconnect") == 0)
-    {
+    (void)buffer;
+    (void)argc;
+    (void)argv_eol;
+    (void)cmd;
+    (void)chat;
         if (!wassup_ipc_is_connected())
         {
             wassup_daemon_connect(1);
@@ -2951,15 +3038,45 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         request = wassup_request_new(wassup_account, "reconnect");
         if (request)
             wassup_request_send(wassup_account, request);
-    }
-    else if (weechat_strcasecmp(cmd, "disconnect") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_disconnect(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)argc;
+    (void)argv_eol;
+    (void)cmd;
+    (void)chat;
         request = wassup_request_new(wassup_account, "disconnect");
         if (request)
             wassup_request_send(wassup_account, request);
-    }
-    else if (weechat_strcasecmp(cmd, "logout") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_logout(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)argc;
+    (void)argv_eol;
+    (void)cmd;
+    (void)chat;
         if (argc < 3 || weechat_strcasecmp(argv[2], "-yes") != 0)
         {
             wassup_error("this unlinks the device; use /cwassup logout -yes");
@@ -2968,9 +3085,22 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         request = wassup_request_new(wassup_account, "logout");
         if (request)
             wassup_request_send(wassup_account, request);
-    }
-    else if (weechat_strcasecmp(cmd, "pair") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_pair(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)chat;
         if (argc < 3)
         {
             wassup_error("usage: /cwassup pair <international phone, digits only>");
@@ -2989,9 +3119,25 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                                    json_object_new_string(argv_eol[2]));
             wassup_request_send(wassup_account, request);
         }
-    }
-    else if (weechat_strcasecmp(cmd, "status") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_status(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)chat;
         if (wassup_ipc_is_connected())
         {
             request = wassup_request_new(wassup_account, "status");
@@ -3003,30 +3149,88 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_printf("%sdaemon not connected; state=%s", weechat_prefix("network"),
                           wassup_account->state ? wassup_account->state : "idle");
         }
-    }
-    else if (weechat_strcasecmp(cmd, "chats") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_chats(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)chat;
         wassup_chats_print_pending = 1;
         request = wassup_request_new(wassup_account, "chats");
         if (request && wassup_request_send(wassup_account, request) != 0)
             wassup_chats_print_pending = 0;
-    }
-    else if (weechat_strcasecmp(cmd, "names") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_names(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)chat;
         request = wassup_request_new(wassup_account, "names");
         if (request)
             wassup_request_send(wassup_account, request);
-    }
-    else if (weechat_strcasecmp(cmd, "open") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_open(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)argv;
+    (void)chat;
+    (void)request;
         char *needle = (argc >= 3) ? strdup(argv_eol[2]) : NULL;
 
         wassup_trim_whitespace(needle);
         wassup_cmd_open_pick(needle);
         free(needle);
-    }
-    else if (weechat_strcasecmp(cmd, "search") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_search(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
         int all = (argc >= 3 &&
                    weechat_strcasecmp(argv[2], "-all") == 0);
         int start = all ? 3 : 2;
@@ -3051,9 +3255,25 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "syncstate") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_syncstate(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)chat;
         request = wassup_request_new(wassup_account, "syncstate");
         if (request)
         {
@@ -3061,9 +3281,22 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_printf("%srequesting a full chat app-state sync...",
                           weechat_prefix("network"));
         }
-    }
-    else if (weechat_strcasecmp(cmd, "history") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_history(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
+    (void)request;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3071,9 +3304,22 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             return WEECHAT_RC_OK;
         }
         wassup_chat_reload_limit(chat, (argc >= 3) ? atoi(argv[2]) : 0);
-    }
-    else if (weechat_strcasecmp(cmd, "more") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_more(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
+    (void)request;
         int count = (argc >= 3) ? atoi(argv[2]) : 100;
         int base, total;
 
@@ -3103,9 +3349,23 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         wassup_chat_reload_limit(chat, total);
         wassup_printf("%sloading up to %d messages from local history",
                       weechat_prefix("network"), total);
-    }
-    else if (weechat_strcasecmp(cmd, "resync") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_resync(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv;
+    (void)argv_eol;
+    (void)request;
         int count;
 
         chat = wassup_command_chat(buffer);
@@ -3131,9 +3391,21 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
         if (wassup_chat_resync(chat, count) == 0)
             wassup_printf("%srequesting history from the phone...",
                           weechat_prefix("network"));
-    }
-    else if (weechat_strcasecmp(cmd, "reparse") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_reparse(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
         int count = (argc >= 3 && weechat_strcasecmp(argv[2], "-all") != 0)
                         ? atoi(argv[2]) : 200;
         int all = (argc >= 3 && weechat_strcasecmp(argv[2], "-all") == 0);
@@ -3157,9 +3429,22 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                                    json_object_new_int(count));
             wassup_request_send(wassup_account, request);
         }
-    }
-    else if (weechat_strcasecmp(cmd, "create") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_create(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)chat;
         if (argc < 4)
         {
             wassup_open_create_form(argc >= 3 ? argv_eol[2] : NULL);
@@ -3175,9 +3460,23 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "join") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_join(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)argv;
+    (void)chat;
         if (argc < 3)
         {
             wassup_error("usage: /cwassup join <chat.whatsapp.com link>");
@@ -3192,12 +3491,20 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "add") == 0 ||
-             weechat_strcasecmp(cmd, "remove") == 0 ||
-             weechat_strcasecmp(cmd, "promote") == 0 ||
-             weechat_strcasecmp(cmd, "demote") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_group_members(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)argv_eol;
         const char *action = NULL;
 
         if (weechat_strcasecmp(cmd, "add") == 0)
@@ -3238,9 +3545,21 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "invite") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_invite(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat || !chat->kind || strcmp(chat->kind, "group") != 0)
         {
@@ -3263,9 +3582,23 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "members") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_members(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat || !chat->kind || strcmp(chat->kind, "group") != 0)
         {
@@ -3281,9 +3614,21 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "leave") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_leave(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat || !chat->kind || strcmp(chat->kind, "group") != 0)
         {
@@ -3303,10 +3648,20 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "mute") == 0 ||
-             weechat_strcasecmp(cmd, "unmute") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_mute(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)argv_eol;
         int mute = weechat_strcasecmp(cmd, "mute") == 0;
 
         chat = wassup_command_chat(buffer);
@@ -3328,10 +3683,22 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "archive") == 0 ||
-             weechat_strcasecmp(cmd, "unarchive") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_archive(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3350,9 +3717,21 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "expire") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_expire(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3379,9 +3758,21 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "clear") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_clear(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3401,9 +3792,21 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "forget") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_forget(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
         char needle[256] = "";
         char jid[256] = "";
         size_t used = 0;
@@ -3458,9 +3861,20 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "reply") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_reply(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3517,9 +3931,21 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             }
             free(expanded);
         }
-    }
-    else if (weechat_strcasecmp(cmd, "edit") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_edit(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3547,9 +3973,23 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "forward") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_forward(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3571,9 +4011,22 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "export") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_export(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argc;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3589,9 +4042,25 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "contacts") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_contacts(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)chat;
         wassup_contacts_add_mode = 0;
         request = wassup_request_new(wassup_account, "contacts");
         if (request)
@@ -3599,9 +4068,23 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_request_send(wassup_account, request);
             wassup_printf("%sloading contacts...", weechat_prefix("network"));
         }
-    }
-    else if (weechat_strcasecmp(cmd, "info") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_info(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3617,10 +4100,22 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "pin") == 0 ||
-             weechat_strcasecmp(cmd, "unpin") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_pin(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
         int pin = weechat_strcasecmp(cmd, "pin") == 0;
 
         chat = wassup_command_chat(buffer);
@@ -3645,9 +4140,23 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "download") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_download(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3665,9 +4174,23 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "delete") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_delete(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3689,9 +4212,22 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
                 wassup_request_send(wassup_account, request);
             }
         }
-    }
-    else if (weechat_strcasecmp(cmd, "send") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_send(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argv;
+    (void)request;
         chat = wassup_command_chat(buffer);
         if (!chat)
         {
@@ -3706,10 +4242,20 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_chat_clear_edit_target(chat);
             wassup_chat_send_text(chat, argv_eol[2]);
         }
-    }
-    else if (weechat_strcasecmp(cmd, "react") == 0 ||
-             weechat_strcasecmp(cmd, "unreact") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_react(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)argv_eol;
         int add = weechat_strcasecmp(cmd, "react") == 0;
         int id_arg = add ? 3 : 2;
 
@@ -3753,9 +4299,20 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_request_send(wassup_account, request);
             free(expanded);
         }
-    }
-    else if (weechat_strcasecmp(cmd, "upload") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_upload(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
         char expanded[PATH_MAX];
         char absolute[PATH_MAX];
         const char *file;
@@ -3803,15 +4360,46 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             }
             wassup_request_send(wassup_account, request);
         }
-    }
-    else if (weechat_strcasecmp(cmd, "read") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_read(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)request;
         chat = wassup_command_chat(buffer);
         if (chat)
             wassup_chat_send_read(chat);
-    }
-    else if (weechat_strcasecmp(cmd, "quit") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_quit(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)chat;
         request = wassup_request_new(wassup_account, "quit");
         if (request && wassup_request_send(wassup_account, request) == 0)
         {
@@ -3819,16 +4407,49 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             wassup_daemon_clear_pending();
             wassup_printf("%sstopped weewassupd", weechat_prefix("network"));
         }
-    }
-    else if (weechat_strcasecmp(cmd, "debug") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_debug(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)chat;
+    (void)request;
         int on = !weechat_config_boolean(wassup_config.look_debug);
         weechat_config_option_set(wassup_config.look_debug, on ? "on" : "off", 1);
         wassup_printf("%sdebug logging %s", weechat_prefix("network"),
                       on ? "on" : "off");
-    }
-    else if (weechat_strcasecmp(cmd, "version") == 0)
-    {
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_version(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)cmd;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)chat;
         wassup_printf("%sweewassup %s", weechat_prefix("network"),
                       WEEWASSUP_VERSION);
         if (wassup_ipc_is_connected())
@@ -3837,15 +4458,56 @@ wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
             if (request)
                 wassup_request_send(wassup_account, request);
         }
-    }
-    else if (weechat_strcasecmp(cmd, "help") == 0)
+    return WEECHAT_RC_OK;
+}
+
+static int
+cmd_help(const struct t_wassup_cmd_ctx *ctx)
+{
+    struct t_gui_buffer *buffer = ctx->buffer;
+    int argc = ctx->argc;
+    char **argv = ctx->argv, **argv_eol = ctx->argv_eol;
+    const char *cmd = argv[1];
+    struct t_wassup_chat *chat = NULL;
+    struct json_object *request = NULL;
+
+    (void)buffer;
+    (void)argc;
+    (void)argv;
+    (void)argv_eol;
+    (void)cmd;
+    (void)chat;
+    (void)request;
+    wassup_cmd_help();
+    return WEECHAT_RC_OK;
+}
+
+static int
+wassup_command_cb(const void *pointer, void *data, struct t_gui_buffer *buffer,
+                  int argc, char **argv, char **argv_eol)
+{
+    struct t_wassup_cmd_ctx ctx;
+    size_t i;
+
+    (void)pointer;
+    (void)data;
+    if (!wassup_account)
+        return WEECHAT_RC_OK;
+    if (argc < 2)
     {
         wassup_cmd_help();
+        return WEECHAT_RC_OK;
     }
-    else
+    ctx.buffer = buffer;
+    ctx.argc = argc;
+    ctx.argv = argv;
+    ctx.argv_eol = argv_eol;
+    for (i = 0; i < sizeof(wassup_commands) / sizeof(wassup_commands[0]); i++)
     {
-        wassup_error("unknown command '%s' (try /cwassup help)", cmd);
+        if (weechat_strcasecmp(argv[1], wassup_commands[i].name) == 0)
+            return wassup_commands[i].handler(&ctx);
     }
+    wassup_error("unknown command '%s' (try /cwassup help)", argv[1]);
     return WEECHAT_RC_OK;
 }
 
@@ -4191,82 +4853,19 @@ wassup_emojis_complete_cb(const void *pointer, void *data,
     return WEECHAT_RC_OK;
 }
 
-struct t_wassup_command_completion
-{
-    const char *name;
-    const char *args; /* completion template for arguments after the name */
-};
-
-/* Tab completion is generated from this table. Add a command here (and in
- * wassup_command_cb) and its name and argument completions appear without
- * touching the hook_command template. */
-static const struct t_wassup_command_completion wassup_command_completions[] = {
-    {"connect", NULL},
-    {"reconnect", NULL},
-    {"disconnect", NULL},
-    {"logout", "-yes"},
-    {"pair", NULL},
-    {"status", NULL},
-    {"chats", NULL},
-    {"names", NULL},
-    {"contacts", NULL},
-    {"syncstate", NULL},
-    {"open", "%(wassup_chats)"},
-    {"history", NULL},
-    {"more", NULL},
-    {"search", "-all"},
-    {"resync", NULL},
-    {"reparse", "-all"},
-    {"create", NULL},
-    {"join", NULL},
-    {"invite", "-reset"},
-    {"add", NULL},
-    {"remove", NULL},
-    {"promote", NULL},
-    {"demote", NULL},
-    {"members", NULL},
-    {"leave", "-yes"},
-    {"expire", "off|24h|7d|90d"},
-    {"mute", "8h|1d|1w|forever"},
-    {"unmute", NULL},
-    {"archive", NULL},
-    {"unarchive", NULL},
-    {"forget", "%(wassup_chats)|-yes"},
-    {"clear", "-yes"},
-    {"send", NULL},
-    {"reply", NULL},
-    {"edit", NULL},
-    {"forward", NULL},
-    {"download", NULL},
-    {"pin", NULL},
-    {"unpin", NULL},
-    {"info", NULL},
-    {"export", NULL},
-    {"delete", NULL},
-    {"react", "%(wassup_emojis)"},
-    {"unreact", NULL},
-    {"upload", "%(filename)"},
-    {"read", NULL},
-    {"quit", NULL},
-    {"debug", NULL},
-    {"version", NULL},
-    {"help", NULL},
-};
-
 static char *
 wassup_build_command_completion(void)
 {
-    const size_t count = sizeof(wassup_command_completions) /
-                         sizeof(wassup_command_completions[0]);
+    const size_t count = sizeof(wassup_commands) / sizeof(wassup_commands[0]);
     size_t i, size = 1, used = 0;
     char *completion;
 
     for (i = 0; i < count; i++)
     {
-        size += strlen(wassup_command_completions[i].name);
-        if (wassup_command_completions[i].args &&
-            wassup_command_completions[i].args[0])
-            size += 1 + strlen(wassup_command_completions[i].args);
+        size += strlen(wassup_commands[i].name);
+        if (wassup_commands[i].completion &&
+            wassup_commands[i].completion[0])
+            size += 1 + strlen(wassup_commands[i].completion);
         if (i > 0)
             size += 4; /* " || " */
     }
@@ -4278,14 +4877,14 @@ wassup_build_command_completion(void)
     {
         int written = snprintf(completion + used, size - used, "%s%s%s%s",
                                (i > 0) ? " || " : "",
-                               wassup_command_completions[i].name,
-                               (wassup_command_completions[i].args &&
-                                wassup_command_completions[i].args[0])
+                               wassup_commands[i].name,
+                               (wassup_commands[i].completion &&
+                                wassup_commands[i].completion[0])
                                    ? " "
                                    : "",
-                               (wassup_command_completions[i].args &&
-                                wassup_command_completions[i].args[0])
-                                   ? wassup_command_completions[i].args
+                               (wassup_commands[i].completion &&
+                                wassup_commands[i].completion[0])
+                                   ? wassup_commands[i].completion
                                    : "");
         if (written < 0)
             break;
@@ -4294,11 +4893,51 @@ wassup_build_command_completion(void)
     return completion;
 }
 
+static char *
+wassup_build_command_args(void)
+{
+    const size_t count = sizeof(wassup_commands) / sizeof(wassup_commands[0]);
+    size_t i, size = 1, used = 0;
+    char *args;
+
+    for (i = 0; i < count; i++)
+    {
+        size += strlen(wassup_commands[i].name);
+        if (wassup_commands[i].usage && wassup_commands[i].usage[0])
+            size += 1 + strlen(wassup_commands[i].usage);
+        if (i > 0)
+            size += 1; /* "|" */
+    }
+    args = malloc(size);
+    if (!args)
+        return NULL;
+    args[0] = '\0';
+    for (i = 0; i < count; i++)
+    {
+        int written = snprintf(args + used, size - used, "%s%s%s%s",
+                               (i > 0) ? "|" : "",
+                               wassup_commands[i].name,
+                               (wassup_commands[i].usage &&
+                                wassup_commands[i].usage[0])
+                                   ? " "
+                                   : "",
+                               (wassup_commands[i].usage &&
+                                wassup_commands[i].usage[0])
+                                   ? wassup_commands[i].usage
+                                   : "");
+        if (written < 0)
+            break;
+        used += (size_t)written;
+    }
+    return args;
+}
+
 int
 weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
 {
     struct t_config_option *history_count;
     char *command_completion;
+    char *command_args;
 
     (void)argc;
     (void)argv;
@@ -4371,13 +5010,12 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         &wassup_picker_nav_cb, NULL, NULL);
 
     command_completion = wassup_build_command_completion();
+    command_args = wassup_build_command_args();
 
     weechat_hook_command(
         "cwassup",
         "WhatsApp commands",
-        "connect|reconnect|disconnect|logout -yes|pair|status|chats|names|contacts|syncstate|open|"
-        "history|more [count]|search [-all] <text>|resync|reparse|create|join <link>|invite [-reset]|add|remove|promote|demote|members|leave|expire|mute|unmute|archive|unarchive|forget|clear|"
-        "send|reply <text>|edit|forward|download|pin|unpin|info|export|delete|react [emoji] [id]|unreact [id]|upload|read|quit|debug|version|help",
+        command_args ? command_args : "help",
         "connect:      Start weewassupd and connect to WhatsApp\n"
         "reconnect:    Reconnect the WhatsApp websocket\n"
         "disconnect:   Drop the websocket but keep the paired session\n"
@@ -4433,6 +5071,7 @@ weechat_plugin_init(struct t_weechat_plugin *plugin, int argc, char *argv[])
         command_completion ? command_completion : "help",
         &wassup_command_cb, NULL, NULL);
     free(command_completion);
+    free(command_args);
 
     wassup_bind_nick_click();
     weechat_hook_timer(700, 0, 1, &wassup_autoconnect_cb, NULL, NULL);
