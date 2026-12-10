@@ -238,6 +238,33 @@ func TestGroupSettingsMockAndExportFormats(t *testing.T) {
 	}
 }
 
+func TestResolveAccountDirs(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+	dir, sock, err := resolveAccountDirs("work", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(dir, filepath.Join("weewassup", "work")) {
+		t.Fatalf("account dir = %q", dir)
+	}
+	if sock != "/run/user/1000/weewassup/work.sock" {
+		t.Fatalf("account sock = %q", sock)
+	}
+	// Explicit paths win over the account namespace.
+	dir, sock, err = resolveAccountDirs("work", "/tmp/state", "/tmp/sock")
+	if err != nil || dir != "/tmp/state" || sock != "/tmp/sock" {
+		t.Fatalf("explicit = %q %q %v", dir, sock, err)
+	}
+	if _, _, err := resolveAccountDirs("../evil", "", ""); err == nil {
+		t.Fatal("path-traversal account accepted")
+	}
+	// No account: historical defaults.
+	dir, sock, err = resolveAccountDirs("", "", "")
+	if err != nil || sock != "/run/user/1000/weewassup/weewassup.sock" {
+		t.Fatalf("default = %q %q %v", dir, sock, err)
+	}
+}
+
 func TestPresenceAutoCount(t *testing.T) {
 	a := &App{presenceAuto: -1}
 	if a.presenceAutoCount() != 15 {

@@ -18,8 +18,9 @@ messages (live and in history), group management, sending quoted replies and
 forwards, mention rendering/highlights, read-only WhatsApp channels, presence
 for focused direct chats, mute/archive sync, disappearing-message expiry,
 local history search, link preview titles, weemoji shortcode expansion, message
-pinning, chat info, chat export, read receipts in direct chats,
-server-buffer presence nicklist, and offline re-parsing are implemented.
+pinning, chat pinning, polls, starred/kept messages, chat info, chat export
+(txt/json/html), read receipts in direct chats, server-buffer presence
+nicklist, and offline re-parsing are implemented.
 Typing uses WeeChat's built-in typing plugin.
 
 > **Note:** This project was developed with AI assistance. It is an
@@ -122,7 +123,19 @@ weemoji shortcodes after `react`, and filenames after `upload`.
 | `/cwassup contacts` | Pick a contact and start/open a direct chat |
 | `/cwassup syncstate` | Force a full replay of deleted/muted/archived chat state |
 | `/cwassup info` | Show chat type, flags, disappearing timer and group details |
-| `/cwassup export` | Write the current chat transcript to `$XDG_DATA_HOME/weewassup/exports` |
+| `/cwassup export [txt\|json\|html]` | Write the current chat transcript to `$XDG_DATA_HOME/weewassup/exports` |
+| `/cwassup poll [question] [options] [max]` | Create a poll, or open a guided form |
+| `/cwassup vote [<poll-id>] <option>...` | Vote in a poll, or pick a poll and option |
+| `/cwassup star [<id>]` / `unstar [<id>]` | Star a message, or pick one |
+| `/cwassup starred` | List starred messages in this chat |
+| `/cwassup keep [<id>]` / `unkeep [<id>]` | Keep a message in a disappearing chat |
+| `/cwassup kept` | List kept messages in this chat |
+| `/cwassup pinchat` / `unpinchat` | Pin this chat to the top of chat lists |
+| `/cwassup groupset [<field> <value>]` | Change group name/description/locked/announce/expire, or open a form |
+| `/cwassup location <lat> <lng> [name]` | Send a location pin |
+| `/cwassup contact <phone> [name]` | Send a contact card |
+| `/cwassup sticker <file.webp>` | Send a WebP sticker |
+| `/cwassup upload-cancel` | Cancel the current upload |
 | `/cwassup open [<name\|jid\|phone>]` | Open a chat; picker when empty or ambiguous |
 | `/cwassup history [count]` | Load local history into the current chat |
 | `/cwassup more [count]` | Load older local history (up to 1000 messages) |
@@ -156,7 +169,7 @@ weemoji shortcodes after `react`, and filenames after `upload`.
 | `/cwassup delete` | Pick one of your messages and revoke it for everyone |
 | `/cwassup react [<emoji>] [id]` | React to a message; no emoji opens a message and emoji picker |
 | `/cwassup unreact [id]` | Remove your reaction from a message, defaulting to the latest |
-| `/cwassup upload <file> [caption]` | Send a file to the current chat |
+| `/cwassup upload <file> [caption]` | Send a file to the current chat (progress is shown; `upload-cancel` stops it) |
 | `/cwassup download` | Pick stored media without a local file and download it |
 | `/cwassup read` | Mark the current chat read |
 | `/cwassup quit` | Stop `weewassupd` |
@@ -286,6 +299,18 @@ buffers refuse typing, sending, uploads and reactions; use the phone to post.
 | `look.debug` | off | Log raw JSON in the server buffer |
 | `look.color_nick` | cyan | Other users' nick color |
 | `look.color_self` | green | Own nick color |
+| `look.presence_auto_subscribe` | 15 | Recent DMs auto-subscribed for presence (0 = none) |
+| `look.media_max_age_days` | 0 | Delete downloaded media older than this (0 = keep) |
+| `look.media_max_size_mib` | 0 | Total downloaded-media cap in MiB, oldest first (0 = unlimited) |
+| `look.notify_policy` | all | `all`, `mentions` (only mentions notify) or `off` |
+
+### Multiple accounts
+
+Run one daemon per WhatsApp account with `--account <name>`; the default
+state directory and socket are namespaced (`.../weewassup/<name>/` and
+`$XDG_RUNTIME_DIR/weewassup/<name>.sock`). Point a second WeeChat profile at
+it with `weewassup.daemon.socket` / `weewassup.daemon.state_dir` (or start
+the second daemon yourself). One plugin instance serves one account.
 
 ## History behaviour
 

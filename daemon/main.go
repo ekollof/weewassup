@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	sqlite "modernc.org/sqlite"
@@ -19,10 +20,44 @@ func init() {
 	sql.Register("sqlite3", &sqlite.Driver{})
 }
 
+// resolveAccountDirs picks the state directory and socket for this daemon
+// instance. With --account, defaults are namespaced per account so several
+// daemons (one WhatsApp account each) can run side by side; explicit
+// --state-dir/--socket always win.
+func resolveAccountDirs(account, stateDir, socket string) (string, string, error) {
+	for _, r := range account {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' ||
+			r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return "", "", fmt.Errorf("invalid account name %q", account)
+		}
+	}
+	dir := stateDir
+	if dir == "" {
+		dir = defaultStateDir()
+		if account != "" {
+			dir = filepath.Join(dir, account)
+		}
+	}
+	sock := socket
+	if sock == "" {
+		if account != "" {
+			if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" {
+				sock = filepath.Join(rt, "weewassup", account+".sock")
+			} else {
+				sock = filepath.Join(dir, "weewassup.sock")
+			}
+		} else {
+			sock = defaultSocketPath(dir)
+		}
+	}
+	return dir, sock, nil
+}
+
 func main() {
 	var (
 		socket          = flag.String("socket", "", "unix socket path")
 		stateDir        = flag.String("state-dir", "", "state directory")
+		account         = flag.String("account", "", "account label for a second daemon instance (namespaces default state dir and socket)")
 		logPath         = flag.String("log", "", "log file")
 		mock            = flag.Bool("mock", false, "serve fake chats without connecting to WhatsApp")
 		noMedia         = flag.Bool("no-media", false, "do not download incoming media")
@@ -39,13 +74,10 @@ func main() {
 		return
 	}
 
-	dir := *stateDir
-	if dir == "" {
-		dir = defaultStateDir()
-	}
-	sock := *socket
-	if sock == "" {
-		sock = defaultSocketPath(dir)
+	dir, sock, err := resolveAccountDirs(*account, *stateDir, *socket)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "weewassupd: %v\n", err)
+		os.Exit(1)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		fmt.Fprintf(os.Stderr, "weewassupd: create state dir: %v\n", err)
