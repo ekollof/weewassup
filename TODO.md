@@ -43,15 +43,14 @@ limits or needs a real account to verify.
 
 ## Blocked by WhatsApp protocol limits (documented, not faked)
 
-- [ ] Newsletter live updates: history fetch and the live-update ingest
-  path are verified against the WhatsApp channel (8 posts inserted on
-  sync; a live update re-fetched and deduped). Two things remain
-  unverified: (1) a brand-new post arriving via live update and being
-  inserted/broadcast — passive, needs a live post on a followed channel;
-  (2) one followed channel consistently returns an empty messages list
-  from the server (subscription registered, live subscription active,
-  still empty after subscribe-before-fetch), so its history stays empty
-  until a post arrives via live updates. Code path:
+- [ ] Newsletter live updates: history fetch, live-update ingest, and
+  live insertion of a brand-new post are verified against the WhatsApp
+  channel (8 posts on initial sync; a 9th post published 2026-12-10
+  15:35 CET appeared in the store between fetches). One followed channel
+  still returns an empty messages list from the server and the updates
+  query (with and without a Since window) times out for it, despite the
+  subscription being registered and live updates active; its history
+  stays empty until a post arrives via live updates. Code path:
   `daemon/newsletter.go` (ingest counts are logged there).
 - [ ] DM disappearing timers cannot be queried on demand; the daemon learns
   them from messages/protocol events (`EPHEMERAL_SETTING`). Kept in sync
