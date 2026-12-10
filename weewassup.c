@@ -1041,9 +1041,10 @@ wassup_react_target_cb(const struct wassup_picker_entry *entry, void *data)
         return;
     snprintf(wassup_react_id, sizeof(wassup_react_id), "%s", entry->value);
     memset(&build, 0, sizeof(build));
-    /* The picker caps entries at 500; common reactions come first, then
-     * weemoji names in order, searchable by typing in the picker. */
-    build.capacity = sizeof(emojis) / sizeof(emojis[0]) + 492;
+    /* Common reactions come first, then every weemoji name in order,
+     * searchable by typing in the picker. */
+    build.capacity = sizeof(emojis) / sizeof(emojis[0]) +
+                     (size_t)wassup_emoji_count();
     build.entries = calloc(build.capacity, sizeof(*build.entries));
     if (!build.entries)
         return;

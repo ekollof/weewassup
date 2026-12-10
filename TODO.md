@@ -39,7 +39,7 @@ limits or needs a real account to verify.
 - [x] Participant completion for add/remove/promote/demote from cached
   group members (`%(wassup_participants)`).
 - [x] Reaction picker driven by the loaded weemoji map (searchable by
-  typing in the picker; the picker caps entries at 500).
+  typing in the picker; the picker holds up to 4096 entries).
 
 ## Blocked by WhatsApp protocol limits (documented, not faked)
 

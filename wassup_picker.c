@@ -333,8 +333,8 @@ int wassup_picker_open(const char *name, const char *title,
         return 0;
     if (wassup_picker_active)
         wassup_picker_close(wassup_picker_active, 1);
-    if (count > 500)
-        count = 500;
+    if (count > 4096)
+        count = 4096;
     picker = calloc(1, sizeof(*picker));
     if (!picker)
         return 0;
