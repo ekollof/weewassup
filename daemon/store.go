@@ -1170,6 +1170,79 @@ WHERE media_path <> '' ORDER BY ts ASC, rowid ASC LIMIT 1`).
 	return paths, nil
 }
 
+// MergeChatMessages moves every message and reaction from one chat into
+// another (used to fold a @lid chat into its phone-number chat once the
+// LID mapping is known), then deletes the source chat. Existing target
+// rows win on message-ID conflicts. Returns messages moved.
+func (s *Store) MergeChatMessages(from, to string) (int, error) {
+	if from == "" || to == "" || from == to {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	cols := `chat, id, sender, sender_name, ts, text, from_me, is_group,
+		media_kind, media_path, media_mime, media_name, media_size,
+		mentions_me, status, starred, kept, expires_at, raw_message`
+	res, err := tx.Exec(`
+INSERT OR IGNORE INTO messages (`+cols+`)
+SELECT ?, id, sender, sender_name, ts, text, from_me, is_group,
+       media_kind, media_path, media_mime, media_name, media_size,
+       mentions_me, status, starred, kept, expires_at, raw_message
+FROM messages WHERE chat = ?`, to, from)
+	if err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+	moved, _ := res.RowsAffected()
+	if _, err := tx.Exec(`
+INSERT OR IGNORE INTO reactions (chat, message_id, reactor, emoji, ts)
+SELECT ?, message_id, reactor, emoji, ts FROM reactions WHERE chat = ?`,
+		to, from); err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+	if _, err := tx.Exec(`
+UPDATE chats SET
+    unread = unread + COALESCE((SELECT unread FROM chats WHERE jid = ?), 0),
+    last_ts = MAX(last_ts, COALESCE((SELECT last_ts FROM chats WHERE jid = ?), last_ts)),
+    name = CASE WHEN name = '' OR name = jid
+                THEN COALESCE((SELECT NULLIF(name, '') FROM chats WHERE jid = ?), name)
+                ELSE name END
+WHERE jid = ?`, from, from, from, to); err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+	for _, q := range []string{
+		`DELETE FROM reactions WHERE chat = ?`,
+		`DELETE FROM messages WHERE chat = ?`,
+		`DELETE FROM chats WHERE jid = ?`,
+	} {
+		if _, err := tx.Exec(q, from); err != nil {
+			tx.Rollback()
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int(moved), nil
+}
+
+// UpdateMessageMediaPath rewrites a media path that still points at the
+// old value (used after moving files during a chat merge; rows that won
+// an ID conflict keep their own path untouched).
+func (s *Store) UpdateMessageMediaPath(chat, id, oldPath, newPath string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE messages SET media_path = ?
+WHERE chat = ? AND id = ? AND media_path = ?`, newPath, chat, id, oldPath)
+	return err
+}
+
 func boolInt(v bool) int {
 	if v {
 		return 1

@@ -739,6 +739,7 @@ func (a *App) refreshChatNames() int {
 		a.hub.broadcast(eventChat{Event: "chat", Chat: c})
 	}
 	a.refreshSenderNames()
+	a.mergeLIDChats()
 	return updated
 }
 
